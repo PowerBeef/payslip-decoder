@@ -13,7 +13,7 @@ const FX = await fixtures();
 const R = process.env.PAYSLIP || FX.payslip;
 const CONV = process.env.NOT_PAYSLIP || FX.other;
 const VAR = process.env.VARIANTS || FX.dir;
-console.log(process.env.PAYSLIP ? 'real payslip: ' + path.basename(R) : 'made-up payslips from tests/fixtures.mjs');
+console.log(process.env.PAYSLIP ? 'real payslip' : 'made-up payslips from tests/fixtures.mjs');
 let fails = 0;
 const browser = await puppeteer.launch({
   executablePath: CHROME,
@@ -117,7 +117,7 @@ ok('swiping the sheet down closes it', await ev(() => document.querySelector('#p
 // share the app: a QR code a coworker's camera reads, the address, copy
 await page.click('.welcome [data-act="share"]');
 await wait(600);
-await page.addScriptTag({ path: new URL('../node_modules/jsqr/dist/jsQR.js', import.meta.url).pathname });
+await page.evaluate(fs.readFileSync(new URL('../node_modules/jsqr/dist/jsQR.js', import.meta.url), 'utf8'));
 const qrText = await ev(async () => {
   const svg = document.querySelector('.share-sheet .qr svg');
   const img = new Image();
@@ -281,6 +281,9 @@ ok(
 ok('privacy persists across re-render', await ev(() => document.body.classList.contains('private')));
 await page.click('[data-act="menu"]');
 await page.click('#menu [data-act="priv"]');
+// The actions panel can cover the banner on narrow phones. Dismiss it before using the banner.
+await page.keyboard.press('Escape');
+ok('menu dismisses before using the banner', await ev(() => document.querySelector('#menu').hidden));
 await page.click('.example [data-act="pdfhelp"]');
 await wait(600);
 ok('example banner opens the PDF help', await ev(() => !document.querySelector('#psheet').hidden));
@@ -317,7 +320,8 @@ ok(
   'About: the update date and the years of government figures included',
   /(Mise à jour le|Updated) \S+ \d/.test(about) &&
     /(Chiffres gouvernementaux : 20\d\d à|Government figures: 20\d\d to) 20\d\d/.test(about) &&
-    /2027 \(/.test(about),
+    /(?:to|à) 2027/.test(about) &&
+    !/2027 \(/.test(about),
   about.slice(-260),
 );
 // wrong file: leaves the example; the warning is a popup over the welcome screen, which doesn't move

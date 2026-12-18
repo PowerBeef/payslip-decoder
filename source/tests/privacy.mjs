@@ -109,10 +109,32 @@ const rep = await page.evaluate(() => {
 });
 const inReport = [...has(rep.text), ...rep.nums.filter((n) => rep.text.includes(n))];
 ok(
-  `“Copy a report” copies the checks and unknown line names, with none of the payslip’s ${secrets.list.length} personal details or ${rep.nums.length} amounts`,
+  `“Copy a report” copies the checks and counts of unknown lines, with none of the payslip’s ${secrets.list.length} personal details or ${rep.nums.length} amounts`,
   rep.text.length > 100 && /: ok/.test(rep.text) && !inReport.length && !/\d[.,]\d{2}\b/.test(rep.text) && /\S/.test(rep.toast),
-  inReport.slice(0, 5).join(', '),
+  inReport.length ? 'redaction failure' : '',
 );
+
+// Exercise labels that previously survived digit masking and the free text in overtime check IDs.
+const safeReport = await page.evaluate(() => {
+  const A = window.PDUI.state.slips[0].A;
+  const marker = 'ConfidentialLabel';
+  const desc = marker + ' 127';
+  A.earnings.push({ cat: 'other', desc });
+  A.taxes.push({ kind: 'otherTax', desc });
+  A.employer.push({ kind: 'erOther', desc });
+  A.deductions.push({ kind: 'other', desc });
+  A.checks.push({ id: 'ot-' + marker + '-night', group: 'agreement', status: 'warn' });
+  const text = window.PDUI.report();
+  for (const rows of [A.earnings, A.taxes, A.employer, A.deductions, A.checks]) rows.pop();
+  return (
+    !text.includes(marker) &&
+    !text.includes('127') &&
+    text.includes('agreement/ot: warn') &&
+    !/Payslip year|Année du talon/.test(text) &&
+    text.includes(PD.STR[PDUI.state.lang].payNav.earnings + ': ')
+  );
+});
+ok('unknown lines are counted and overtime check IDs never copy descriptions', safeReport);
 
 // 1. nothing left the device
 const other = reqs.filter((r) => !/^(data|blob):/.test(r.url) && new URL(r.url).origin !== origin);

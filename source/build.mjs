@@ -87,6 +87,7 @@ const fonts = [
 
 const sources = [
   'src/parser.js',
+  'src/taxforms.js',
   'src/agreement.js',
   'src/analyze.js',
   'src/i18n.js',
@@ -178,6 +179,17 @@ function colorFallbacks(css) {
   );
 }
 
+// The single-file edition needs blob modules for the embedded PDF reader. It never
+// needs a remote connection, external font, server script or form submission.
+const OFFLINE_HEAD = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src blob: __SCRIPT_HASHES__; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; worker-src blob:; base-uri 'none'; form-action 'none'; object-src 'none'">`;
+function withHashes(page) {
+  const hashes = [...page.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(
+    (m) => `'sha256-${crypto.createHash('sha256').update(m[1], 'utf8').digest('base64')}'`,
+  );
+  if (!page.includes('__SCRIPT_HASHES__') || !hashes.length) throw new Error('script hashes');
+  return page.replace('__SCRIPT_HASHES__', hashes.join(' '));
+}
+
 function html(target) {
   const conf = { target, share: SHARE, built: BUILT };
   if (target === 'pages') conf.pdfjs = `./vendor/pdfjs-${PDFJS}/`;
@@ -191,7 +203,7 @@ function html(target) {
     if (i < 0) throw new Error('marker ' + marker);
     out = out.slice(0, i) + content + out.slice(i + marker.length);
   };
-  put('/*HEAD*/', target === 'pages' ? PAGES_HEAD : '');
+  put('/*HEAD*/', target === 'pages' ? PAGES_HEAD : OFFLINE_HEAD);
   put('/*FONTS*/', fonts);
   put('/*CSS*/', colorFallbacks(r('src/style.css')));
   put(
@@ -201,7 +213,7 @@ function html(target) {
       : '',
   );
   put('/*APP*/', app);
-  return out;
+  return withHashes(out);
 }
 fs.mkdirSync('dist', { recursive: true });
 {
@@ -216,14 +228,7 @@ fs.mkdirSync('dist', { recursive: true });
 const P = 'dist/pages';
 fs.rmSync(P, { recursive: true, force: true });
 for (const d of ['icons', `vendor/pdfjs-${PDFJS}`, 'screenshots']) fs.mkdirSync(`${P}/${d}`, { recursive: true });
-const index = (() => {
-  const page = html('pages');
-  const hashes = [...page.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(
-    (m) => `'sha256-${crypto.createHash('sha256').update(m[1], 'utf8').digest('base64')}'`,
-  );
-  if (!page.includes('__SCRIPT_HASHES__') || !hashes.length) throw new Error('script hashes');
-  return page.replace('__SCRIPT_HASHES__', hashes.join(' '));
-})();
+const index = html('pages');
 fs.writeFileSync(`${P}/index.html`, index);
 for (const f of fs.readdirSync('assets/icons')) fs.copyFileSync(`assets/icons/${f}`, `${P}/icons/${f}`);
 fs.copyFileSync('node_modules/pdfjs-dist/legacy/build/pdf.min.mjs', `${P}/vendor/pdfjs-${PDFJS}/pdf.min.mjs`);
@@ -270,6 +275,8 @@ const version = crypto
   .createHash('sha256')
   .update(index)
   .update(JSON.stringify(manifest('en')))
+  .update(JSON.stringify(manifest('fr')))
+  .update(r('src/sw.js'))
   .digest('hex')
   .slice(0, 12);
 const core = [

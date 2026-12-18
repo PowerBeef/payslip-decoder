@@ -15,14 +15,32 @@
      (federal 2025: the lowest rate went from 15% to 14% for pays from July 1). null: not included (not published yet,
      or not estimated); those checks are skipped with a notice and the rest still run. */
   PD.GOV = {
-    // 2027 so far: only EI is published (Canada Employment Insurance Commission: Québec rate $1.29 per $100, maximum
-    // insurable earnings $70,800). QPP, QPIP and the federal and Québec tax tables come out in late November and December.
+    // January 2027: CRA T4127, 124th edition, tables 8.1–8.9 and Revenu Québec TP-1015.F (2027-01).
     2027: {
-      qpp: null,
+      qpp: {
+        rate: 0.063,
+        base: 0.053,
+        enh: 0.01,
+        mga: 76700,
+        exempt: 3500,
+        truncateExemption: true,
+        max: 4611.6,
+        rate2: 0.04,
+        mga2: 87400,
+        max2: 428,
+      },
       ei: { rate: 0.0129, mie: 70800, max: 913.32 },
-      qpip: null,
-      fed: null,
-      qc: null,
+      qpip: { rate: 0.0043, mie: 106000, max: 455.8 },
+      fed: {
+        th: [60044, 120088, 186157, 265203],
+        rates: [0.14, 0.205, 0.26, 0.29, 0.33],
+        k: [0, 3903, 10508, 16092, 26701],
+        low: 0.14,
+        bpa: 16879,
+        cea: 1540,
+        abatement: 0.165,
+      },
+      qc: { th: [56055, 112105, 136410], rates: [0.14, 0.19, 0.24, 0.2575], low: 0.14, bpa: 19549, workerRate: 0.06, workerMax: 1495 },
     },
     2026: {
       qpp: { rate: 0.063, base: 0.053, enh: 0.01, mga: 74600, exempt: 3500, max: 4479.3, rate2: 0.04, mga2: 85000, max2: 416 },
@@ -96,6 +114,9 @@
   /* the edition in force on a pay date */
   const edition = (x, iso) => (Array.isArray(x) ? x.filter((e) => !iso || e.from <= iso).pop() || x[0] : x);
 
+  // TP-1015.F (2027-01), p. 39: drop fractions of a cent from the per-pay exemption (52 pays give $67.30).
+  PD.qppExemption = (qpp, n) => (qpp.truncateExemption ? Math.floor((100 * qpp.exempt) / n) / 100 : qpp.exempt / n);
+
   /* How many pay dates the pay date's year holds at this frequency: weekly pays fall 53 times in some years
      (2025 had 53 Wednesdays), biweekly 27. Per-pay amounts (the QPP exemption, annualized income) divide by it. */
   PD.payDatesInYear = (iso, stepDays) => {
@@ -118,7 +139,13 @@
     return Math.max(0, rates[i] * inc - Math.floor(K + 1e-6));
   };
   PD.rqTax = rqTax;
-  const progressive = (inc, th, rates) => {
+  // Federal tax before credits. Use the CRA's published whole-dollar constants when supplied.
+  PD.federalBracketTax = (inc, { th, rates, k }) => {
+    if (k) {
+      let i = 0;
+      while (i < th.length && inc > th[i]) i++;
+      return Math.max(0, rates[i] * inc - k[i]);
+    }
     let tax = 0,
       prev = 0;
     for (let i = 0; i < rates.length; i++) {
@@ -234,17 +261,129 @@
     return res;
   }
 
+  // Preserve legacy check statuses for the support report. The same evidence
+  // and verdict feed the overview, detailed checks and both languages of Ask.
+  function outcome(c) {
+    if (c.status === 'warn') return 'different';
+    if (c.outcome) return c.outcome;
+    const incomeTax = c.id === 'fedTax' || c.id === 'qcTax';
+    if (c.status === 'ok') return incomeTax ? 'estimate' : 'verified';
+    if (c.status === 'okish') return 'close';
+    if (incomeTax || c.id === 'qpp2') return 'different';
+    return c.group === 'agreement' ? 'note' : 'unavailable';
+  }
+  const outcomeRank = { different: 0, unavailable: 1, close: 2, note: 3, estimate: 4, verified: 5 };
+  PD.compareChecks = (a, b) => outcomeRank[a.outcome] - outcomeRank[b.outcome] || Number(b.status === 'warn') - Number(a.status === 'warn');
+  PD.checkVerdict = function (A, L) {
+    const fr = L.lang === 'fr',
+      st = A.checkStats;
+    const attention = A.checks.filter((c) => c.status !== 'ok').sort(PD.compareChecks);
+    const parts = [];
+    const add = (n, en, french) => {
+      if (n) parts.push(`${n} ${(fr ? french : en).replaceAll('*', n === 1 ? '' : 's')}`);
+    };
+    add(st.verified, 'verified', 'vérification* conforme*');
+    add(st.estimate, 'matching tax estimate*', 'estimation* d’impôt conforme*');
+    add(st.close, 'approximate', 'résultat* approximatif*');
+    add(st.different, 'difference*', 'écart*');
+    add(st.unavailable, 'unavailable', 'vérification* impossible*');
+    add(st.note, 'note*', 'note*');
+    const headline = st.different
+      ? T('Differences to review', 'Écarts à vérifier')
+      : st.unavailable || !st.total
+        ? T('Some checks could not run', 'Vérifications incomplètes')
+        : st.review
+          ? T('Checks with notes', 'Vérifications avec notes')
+          : T('The checked amounts match', 'Les montants vérifiés concordent');
+    return { headline: headline(L), summary: parts.join(' · '), attention, complete: st.total > 0 && !st.review };
+  };
+
+  // Pay periods are calendar intervals. A short February half is still semi-monthly.
+  const cadence = (n) => (n === 53 ? 52 : n === 27 ? 26 : n);
+  const endDay = (y, m) => new Date(Date.UTC(y, m, 0)).getUTCDate(); // m is 1-based
+  function schedule(H, override) {
+    const { periodStart: start, periodEnd: end, payDate } = H;
+    const days = start && end ? Math.round((Date.parse(end) - Date.parse(start)) / 864e5) + 1 : null;
+    const payPeriods = [12, 24, 26, 27, 52, 53].includes(override) ? override : null;
+    const Ps = [];
+    if (payDate && payPeriods) Ps.push(payPeriods);
+    else if (payDate && days > 0) {
+      const [y, m, d] = end.split('-').map(Number);
+      const from = +start.slice(-2);
+      if (start.slice(0, 7) === end.slice(0, 7)) {
+        if ((from === 1 && d === 15) || (from === 16 && d === endDay(y, m))) Ps.push(24);
+        if (from === 1 && d === endDay(y, m)) Ps.push(12);
+      }
+      if (days === 7 || days === 14) {
+        const base = days === 7 ? 52 : 26;
+        Ps.push(base);
+        if (PD.payDatesInYear(payDate, days) === base + 1) Ps.push(base + 1);
+      } else if (!Ps.length && days >= 28 && days <= 31) Ps.push(12);
+    }
+    const Pyear = Ps.length === 1 ? Ps[0] : null;
+    const P = Ps.length && Ps.every((n) => cadence(n) === cadence(Ps[0])) ? cadence(Ps[0]) : null;
+    return { days, payPeriods, P, Ps, Pyear, frequencyUncertain: !Pyear };
+  }
+
+  // Estimates use calendar months, preserving an end-of-month payday, including leap years.
+  function futurePay(iso, P, n) {
+    if (P === 52 || P === 26) return new Date(Date.parse(iso) + n * (P === 52 ? 7 : 14) * 864e5).toISOString().slice(0, 10);
+    const [y, m, d] = iso.split('-').map(Number);
+    const eom = d === endDay(y, m);
+    const step = P === 24 ? n + (d > 15 ? 1 : 0) : n * 2;
+    const month = m + Math.floor(step / 2);
+    const first = d <= 15 ? d : eom ? 15 : d - 15;
+    const target = P === 12 ? (eom ? 31 : d) : step % 2 === 0 ? first : first === 15 ? 31 : first + 15;
+    return new Date(Date.UTC(y, month - 1, Math.min(target, endDay(y, month)))).toISOString().slice(0, 10);
+  }
+
+  // Keep the printed rows for export and audit. Current corrections belong to the same plan.
+  // Annual figures may repeat on multiple rows. Only combine duplicates if the printed total
+  // supports the interpretation, otherwise leave that plan's YTD unverified.
+  function taxTotals(rows, printed) {
+    const groups = new Map();
+    rows.forEach((t) => {
+      const k = t.kind === 'otherTax' ? t : t.kind;
+      if (!groups.has(k)) groups.set(k, []);
+      groups.get(k).push(t);
+    });
+    const all = [...groups.values()];
+    const reference = rows.every((r) => r.ytd != null) && printed != null ? Math.round(100 * printed) : null;
+    const repeated = (g) => g.length > 1 && g.every((t) => t.ytd === g[0].ytd);
+    const raw = Math.round(100 * sum(rows.map((r) => r.ytd)));
+    const distinct = Math.round(100 * sum(all.flatMap((g) => (repeated(g) ? [g[0]] : g)).map((r) => r.ytd)));
+    return all.map((g) => {
+      if (g.length === 1) return g[0];
+      const ytd =
+        reference === raw ? sum(g.map((r) => r.ytd)) : reference === distinct ? (repeated(g) ? g[0].ytd : sum(g.map((r) => r.ytd))) : null;
+      return {
+        kind: g[0].kind,
+        desc: g.map((r) => r.desc).join(' + '),
+        amount: g.every((r) => r.amount != null) ? sum(g.map((r) => r.amount)) : null,
+        ytd,
+        components: g,
+      };
+    });
+  }
+
+  // Revenu Québec, Insurance Plans: private health services (J) and group life (L) are
+  // different benefits. A generic provincial taxable-benefit line does not identify the plan.
+  function benefitBox(r) {
+    if (!['provTB', 'bothTB'].includes(r.kind)) return null;
+    const d = key(r.desc);
+    const health = /\b(health|dental|medical|phsp|maladie|sante|dentaire|medicaments?)\b/.test(d);
+    const life = /\bgroup life\b|\blife insurance\b|\bassurance[- ]vie\b/.test(d);
+    return life === health ? null : life ? 'L' : 'J';
+  }
+
   /* ---------- main ---------- */
   PD.analyze = function analyze(parsed, opts = {}) {
     const H = parsed.header || {};
     const sec = classifySections(parsed);
     const year = +(H.payDate || H.periodEnd || '').slice(0, 4) || null;
     const gov = PD.GOV[year] || null;
-    const days = H.periodStart && H.periodEnd ? Math.round((Date.parse(H.periodEnd) - Date.parse(H.periodStart)) / 864e5) + 1 : 7;
-    const P = days <= 7 ? 52 : days <= 14 ? 26 : days <= 16 ? 24 : 12;
-    // the year may hold one more pay date than usual; Workday then divides by 53 (or 27): both are legitimate
-    const inYear = PD.payDatesInYear(H.payDate, P === 52 ? 7 : P === 26 ? 14 : 0);
-    const Ps = inYear && inYear > P ? [P, inYear] : [P];
+    const timing = schedule(H, opts.payPeriods);
+    const { P, Ps } = timing;
     // an agreement opened through a fallback spelling applies only if the main hourly rate is on its scale (findAgreement)
     const pay = {
       rows: ((sec.earnings && sec.earnings.rows) || []).map((r) => ({
@@ -254,7 +393,7 @@
       date: H.periodStart || H.payDate,
     };
     const ag = opts.agreement === false ? null : PD.findAgreement(H, pay);
-    const A = { meta: { ...H, P, Ps, days, year, rulesDate: H.payDate || H.periodEnd || null }, gov, agreement: ag, checks: [], notes: [] };
+    const A = { meta: { ...H, ...timing, year, rulesDate: H.payDate || H.periodEnd || null }, gov, agreement: ag, checks: [], notes: [] };
     // a check's title states what was checked; `close` (within a dollar) and `bad` (anything else) say how it came out
     const chk = ({ close, bad, ...c }) =>
       A.checks.push({ ...c, title: c.status === 'okish' && close ? close : !['ok', 'okish'].includes(c.status) && bad ? bad : c.title });
@@ -262,17 +401,17 @@
     /* summary columns */
     const cols = (parsed.summary && parsed.summary.columns) || [];
     const findCol = (re) => cols.find((c) => re.test(key(c.label)));
-    const grossCol = findCol(/brute|gross/) || cols[0];
-    const netCol = findCol(/nette|net pay|^net/) || cols[cols.length - 1];
+    const grossCol = findCol(/\bbrute?\b|\bgross\b/);
+    const netCol = findCol(/\bnet(te)?\b/);
     const taxCol = cols.find((c) => /impot|tax/.test(key(c.label)) && !/deduction|retenue|revenu/.test(key(c.label)));
     const otherCols = cols.filter((c) => c !== grossCol && c !== netCol && c !== taxCol);
     A.summary = {
-      gross: grossCol ? grossCol.current : null,
-      grossYtd: grossCol ? grossCol.ytd : null,
-      net: netCol ? netCol.current : null,
-      netYtd: netCol ? netCol.ytd : null,
-      taxes: taxCol ? taxCol.current : null,
-      taxesYtd: taxCol ? taxCol.ytd : null,
+      gross: grossCol?.current ?? null,
+      grossYtd: grossCol?.ytd ?? null,
+      net: netCol?.current ?? null,
+      netYtd: netCol?.ytd ?? null,
+      taxes: taxCol?.current ?? null,
+      taxesYtd: taxCol?.ytd ?? null,
       groups: otherCols.map((c) => ({ label: c.label, current: c.current, ytd: c.ytd })),
       columns: cols,
     };
@@ -287,7 +426,7 @@
       const base = r.desc.replace(/\s*\([^)]*\)\s*$/, '').trim();
       const truncated = /\([^)]*$|-$/.test(r.desc);
       const current = !!(v.amount || v.hours);
-      const retro = !!(r.dates && H.periodStart && r.dates.to < H.periodStart);
+      const retro = cat === 'retro' || !!(r.dates && H.periodStart && r.dates.to < H.periodStart);
       return {
         retro,
         desc: r.desc,
@@ -298,7 +437,7 @@
         mult: cat === 'overtime' ? otMult(r.desc) : null,
         dates: r.dates || null,
         hours: v.hours ?? null,
-        rate: v.rate || null,
+        rate: v.rate ?? null,
         amount: v.amount ?? null,
         ytdHours: v.ytdHours ?? null,
         ytd: v.ytd ?? null,
@@ -308,10 +447,14 @@
     });
     const curE = A.earnings.filter((e) => e.current);
     const HOUR_CATS = ['regular', 'overtime', 'vacation', 'holiday', 'sick', 'bereavement'];
-    A.hoursPaid = sum(curE.filter((e) => HOUR_CATS.includes(e.cat)).map((e) => e.hours));
-    // hours worked in this period: a line for an earlier period (back pay) isn't work done this week
-    A.hoursWorked = sum(curE.filter((e) => ['regular', 'overtime'].includes(e.cat) && !e.retro).map((e) => e.hours));
-    A.hoursByCat = HOUR_CATS.map((c) => ({ cat: c, hours: sum(curE.filter((e) => e.cat === c).map((e) => e.hours)) })).filter(
+    // Back pay affects this deposit but doesn't add work or paid leave to the current period.
+    const currentHours = curE.filter((e) => !e.retro && HOUR_CATS.includes(e.cat));
+    const prior = curE.filter((e) => e.retro);
+    A.retroHours = sum(prior.filter((e) => HOUR_CATS.includes(e.cat) || e.cat === 'retro').map((e) => e.hours));
+    A.retroAmount = sum(prior.map((e) => e.amount));
+    A.hoursPaid = sum(currentHours.map((e) => e.hours));
+    A.hoursWorked = sum(currentHours.filter((e) => ['regular', 'overtime'].includes(e.cat)).map((e) => e.hours));
+    A.hoursByCat = HOUR_CATS.map((c) => ({ cat: c, hours: sum(currentHours.filter((e) => e.cat === c).map((e) => e.hours)) })).filter(
       (x) => x.hours > 0,
     );
     A.earningsTotal = { current: sum(A.earnings.map((e) => e.amount)), ytd: sum(A.earnings.map((e) => e.ytd)) };
@@ -339,24 +482,23 @@
     A.ytdByCat = cats;
 
     /* ---- taxes ---- */
-    A.taxes = (sec.taxes ? sec.taxes.rows : []).map((r) => ({
+    A.taxRows = (sec.taxes ? sec.taxes.rows : []).map((r) => ({
       desc: r.desc,
       kind: taxKind(r.desc),
       amount: r.values.amount ?? null,
       ytd: r.values.ytd ?? null,
     }));
+    A.taxes = taxTotals(A.taxRows, S.taxesYtd ?? sec.taxes?.total?.values.ytd);
     A.taxesTotal = { current: sum(A.taxes.map((t) => t.amount)), ytd: sum(A.taxes.map((t) => t.ytd)) };
     const tx = (k) => A.taxes.find((t) => t.kind === k);
     // Québec payslips carry QPP and QPIP; elsewhere CPP and a provincial tax line.
     const tkinds = new Set(A.taxes.map((t) => t.kind));
-    A.province =
-      tkinds.has('qpp') || tkinds.has('qpip') || A.taxes.some((t) => /\bqc\b|quebec/.test(key(t.desc)))
-        ? 'QC'
-        : A.taxes.length
-          ? 'other'
-          : null;
+    const qcPlan = tkinds.has('qpp') || tkinds.has('qpp2') || tkinds.has('qpip') || A.taxes.some((t) => /\bqc\b|quebec/.test(key(t.desc)));
+    const cppPlan = A.taxes.some((t) => ['cpp', 'cpp2'].includes(t.kind) && (t.amount || t.ytd));
+    // A worker with two jurisdictions needs the separate provincial earnings bases.
+    A.province = qcPlan ? (cppPlan ? 'mixed' : 'QC') : A.taxes.length ? 'other' : null;
     if (A.province === 'other')
-      A.taxes.forEach((t) => {
+      [...A.taxRows, ...A.taxes].forEach((t) => {
         if (t.kind === 'qcTax') t.kind = 'provTax';
       });
     const INCOME_TAX = ['fedTax', 'qcTax', 'provTax'];
@@ -540,7 +682,7 @@
     }
 
     /* ---- year-end tax slips so far (T4 / RL-1 boxes), from year-to-date amounts ---- */
-    const ysum = (arr) => sum(arr.map((x) => x.ytd));
+    const ysum = (arr) => (arr.length && arr.every((x) => x.ytd != null) ? sum(arr.map((x) => x.ytd)) : null);
     const tY = (k) => ysum(A.taxes.filter((t) => t.kind === k));
     const dY = (k) => ysum(A.deductions.filter((d) => d.kind === k));
     const eY = (k) => ysum(A.employer.filter((e) => e.kind === k));
@@ -551,7 +693,9 @@
     const rl1Qpp = year >= 2024 ? ['B.A', 'B.B'] : ['B', null];
     const fedSubjY = tw.fedSubject ? tw.fedSubject.ytd : S.grossYtd;
     const provSubjY = tw.provSubject ? tw.provSubject.ytd : S.grossYtd;
-    A.slips = {
+    const employeePension = dY('pension');
+    const employerPension = eY('erPension');
+    const estimates = {
       t4: [
         ['14', 'empIncome', fedSubjY],
         ['17', 'qpp', tY('qpp')],
@@ -563,11 +707,11 @@
         ['26', 'qppPensionable', capped(provSubjY, qppCap)],
         ['44', 'union', dY('union')],
         ['46', 'donations', dY('charity')],
-        ['52', 'pa', Math.round(dY('pension') + eY('erPension'))],
+        ['52', 'pa', employeePension != null && employerPension != null ? Math.round(employeePension + employerPension) : null],
         ['55', 'qpip', tY('qpip')],
         ['56', 'qpipInsurable', capped(S.grossYtd, gov && gov.qpip && gov.qpip.mie)],
         ['85', 'healthPremiums', dY('medDent')],
-      ].filter(([, , v]) => v),
+      ],
       rl1: [
         ['A', 'empIncome', provSubjY],
         [rl1Qpp[0], 'qpp', tY('qpp')],
@@ -579,110 +723,184 @@
         ['G', 'qppPensionable', capped(provSubjY, qppCap)],
         ['H', 'qpip', tY('qpip')],
         ['I', 'qpipInsurable', capped(S.grossYtd, gov && gov.qpip && gov.qpip.mie)],
-        ['J', 'employerHealth', eY('provTB')],
+        ['J', 'employerHealth', ysum(A.employer.filter((r) => benefitBox(r) === 'J'))],
+        ['L', 'employerLife', ysum(A.employer.filter((r) => benefitBox(r) === 'L'))],
         ['N', 'donations', dY('charity')],
         ['235', 'healthPremiums', dY('medDent')],
-      ].filter(([box, , v]) => box && v),
+      ],
     };
+    A.slips = {};
+    A.slipBoxes = {};
+    for (const [type, rows] of Object.entries(estimates)) {
+      A.slipBoxes[type] = rows.map(([box]) => box).filter(Boolean);
+      A.slips[type] = rows.filter(([box, , v]) => box && Number.isFinite(v));
+      if (A.province !== 'QC') {
+        // The remaining T4 values come straight from earnings, taxes or deductions.
+        A.slips[type] = type === 'rl1' ? [] : A.slips[type].filter(([box]) => !['17', '17A', '24', '26', '55', '56'].includes(box));
+      }
+    }
 
     /* ============ CHECKS ============ */
     const near = (a, b, tol = 0.011) => a != null && b != null && Math.abs(a - b) <= tol;
     const fmt = (L, v) => L.money(v);
 
     // --- math ---
-    if (S.gross != null) {
-      chk({
-        group: 'math',
+    const unavailable = (id, title, detail, group = 'math') => chk({ group, id, status: 'info', outcome: 'unavailable', title, detail });
+    const seeOriginal = T(
+      'Check the original PDF. The missing value was left out of this calculation.',
+      'Consultez le PDF original. Cette vérification n’a pas pu être faite sans la valeur manquante.',
+    );
+    const warnings = parsed.warnings || [];
+    if (warnings.some((w) => w.startsWith('dates-') || w === 'line-dates-invalid'))
+      unavailable(
+        'dates',
+        T('Confirm the dates on the payslip', 'Confirmez les dates du talon'),
+        T('A pay date or period could not be identified reliably.', 'Une date ou une période de paie demeure incertaine.'),
+      );
+    if (warnings.includes('number-ambiguous'))
+      unavailable(
+        'number',
+        T('An amount or rate is ambiguous', 'Un montant ou un taux est ambigu'),
+        T('Check the decimal separator in the original PDF.', 'Vérifiez le séparateur décimal dans le PDF original.'),
+      );
+
+    const amountMissing = curE.some((e) => e.amount == null && e.cat !== 'unpaid');
+    // Compare each set of lines both to the printed subtotal (if present)
+    // and to the summary. Use the same method for current and cumulative pay.
+    const sections = [
+      {
         id: 'earnSum',
-        status: near(A.earningsTotal.current, S.gross) ? 'ok' : 'warn',
-        title: T('Earnings lines add up to gross pay', 'Les lignes de gains totalisent la paie brute'),
-        detail: (L) =>
-          L.lang === 'fr'
-            ? `Somme des lignes : ${fmt(L, A.earningsTotal.current)}; paie brute : ${fmt(L, S.gross)}`
-            : `Sum of lines: ${fmt(L, A.earningsTotal.current)}; gross pay: ${fmt(L, S.gross)}`,
-      });
-    }
-    if (S.taxes != null)
-      chk({
-        group: 'math',
+        section: sec.earnings,
+        col: grossCol,
+        totals: A.earningsTotal,
+        name: T('Earnings', 'Gains'),
+        missing: amountMissing,
+      },
+      {
         id: 'taxSum',
-        status: near(A.taxesTotal.current, S.taxes) ? 'ok' : 'warn',
-        title: T('Tax lines add up to the taxes total', 'Les lignes d’impôt totalisent le montant des impôts'),
-        detail: (L) => `${fmt(L, A.taxesTotal.current)} = ${fmt(L, S.taxes)}`,
-      });
-    A.dedGroups.forEach((g, i) => {
-      const col = S.groups.find((c) => key(c.label) === key(g.title)) || S.groups[i];
-      if (!col) return;
-      chk({
-        group: 'math',
+        section: sec.taxes,
+        col: taxCol,
+        totals: A.taxesTotal,
+        name: T('Taxes', 'Impôts'),
+        missing: A.taxes.some((t) => t.amount == null),
+        missingYtd: A.taxes.some((t) => t.ytd == null),
+      },
+      ...A.dedGroups.map((g, i) => ({
         id: 'dedSum' + i,
-        status: near(g.sum, col.current) ? 'ok' : 'warn',
-        title: (L) =>
-          L.lang === 'fr' ? `« ${g.title} » totalise ${fmt(L, col.current)}` : `“${g.title}” lines add up to ${fmt(L, col.current)}`,
-        detail: (L) =>
-          g.rows
-            .filter((x) => x.amount)
-            .map((x) => fmt(L, x.amount))
-            .join(' + ') + ` = ${fmt(L, g.sum)}`,
-      });
-    });
-    if (S.gross != null && S.net != null) {
-      const calcNet = r2(S.gross - (S.taxes || 0) - sum(S.groups.map((g) => g.current)));
+        section: sec.dedGroups[i],
+        col: otherCols.find((c) => key(c.label) === key(g.title)) || otherCols[i],
+        totals: { current: g.sum, ytd: g.sumYtd },
+        name: () => g.title,
+      })),
+    ];
+    const compareSection = (s, period, tolerance) => {
+      const rows = s.totals[period];
+      const printed = s.section?.total?.values[period === 'current' ? 'amount' : 'ytd'];
+      const summary = s.col?.[period];
+      const missing =
+        !s.section || summary == null || (s.section.total && printed == null) || (period === 'current' ? s.missing : s.missingYtd);
+      const matches = near(rows, summary, tolerance) && (printed == null || near(printed, rows, tolerance));
+      const description = (L) => {
+        const fr = L.lang === 'fr';
+        const figures = [`${fr ? 'lignes' : 'lines'} ${fmt(L, rows)}`];
+        if (printed != null) figures.push(`${fr ? 'sous-total imprimé' : 'printed subtotal'} ${fmt(L, printed)}`);
+        if (summary != null) figures.push(`${fr ? 'sommaire' : 'summary'} ${fmt(L, summary)}`);
+        return `${s.name(L)} · ${figures.join(' · ')}`;
+      };
+      return { missing, matches, description };
+    };
+    for (const s of sections) {
+      const { missing, matches, description } = compareSection(s, 'current', 0.005);
+      if (missing) {
+        unavailable(
+          s.id,
+          (L) => (L.lang === 'fr' ? `${s.name(L)} · Données incomplètes` : `${s.name(L)} · Incomplete totals`),
+          seeOriginal,
+        );
+      } else {
+        chk({
+          group: 'math',
+          id: s.id,
+          status: matches ? 'ok' : 'warn',
+          title: (L) => `${s.name(L)} · ${L.lang === 'fr' ? 'Les totaux concordent' : 'Totals agree'}`,
+          bad: (L) => `${s.name(L)} · ${L.lang === 'fr' ? 'Les totaux diffèrent' : 'Totals differ'}`,
+          detail: description,
+        });
+      }
+    }
+    const hasSummary = (period) => [grossCol, netCol, taxCol, ...otherCols].every((c) => Number.isFinite(c?.[period]));
+    if (!hasSummary('current')) {
+      unavailable(
+        'netCalc',
+        S.net == null
+          ? T('Current net pay is unreadable', 'La paie nette de cette période est illisible')
+          : T('The pay summary is incomplete', 'Le sommaire de paie est incomplet'),
+        seeOriginal,
+      );
+    } else {
+      const calcNet = r2(S.gross - S.taxes - sum(S.groups.map((g) => g.current)));
       chk({
         group: 'math',
         id: 'netCalc',
-        status: near(calcNet, S.net) ? 'ok' : 'warn',
+        status: near(calcNet, S.net, 0.005) ? 'ok' : 'warn',
         title: T('Gross minus everything withheld equals net pay', 'Le brut moins tout ce qui est retenu donne la paie nette'),
+        bad: T('Net pay differs from the calculated total', 'La paie nette diffère du total calculé'),
         detail: (L) =>
-          `${fmt(L, S.gross)} − ${fmt(L, S.taxes)} − ${S.groups.map((g) => fmt(L, g.current)).join(' − ')} = ${fmt(L, calcNet)}`,
+          [S.gross, S.taxes, ...S.groups.map((g) => g.current)].map((v) => fmt(L, v)).join(' − ') +
+          ` = ${fmt(L, calcNet)} · ${L.lang === 'fr' ? 'net indiqué' : 'printed net'} ${fmt(L, S.net)}`,
       });
-      const calcNetY = r2((S.grossYtd || 0) - (S.taxesYtd || 0) - sum(S.groups.map((g) => g.ytd)));
-      // every section's year-to-date lines must also add up to that section's year-to-date total
-      const ytdOff = [];
-      if (S.grossYtd != null && !near(A.earningsTotal.ytd, S.grossYtd, 0.02))
-        ytdOff.push([sec.earnings && sec.earnings.title, A.earningsTotal.ytd, S.grossYtd]);
-      if (S.taxesYtd != null && !near(A.taxesTotal.ytd, S.taxesYtd, 0.02))
-        ytdOff.push([sec.taxes && sec.taxes.title, A.taxesTotal.ytd, S.taxesYtd]);
-      A.dedGroups.forEach((g, i) => {
-        const col = S.groups.find((c) => key(c.label) === key(g.title)) || S.groups[i];
-        if (col && col.ytd != null && !near(g.sumYtd, col.ytd, 0.02)) ytdOff.push([g.title, g.sumYtd, col.ytd]);
-      });
+    }
+    const ytdSections = sections.map((s) => compareSection(s, 'ytd', 0.02));
+    if (!hasSummary('ytd') || ytdSections.some((s) => s.missing)) {
+      unavailable('netYtd', T('Year-to-date totals are incomplete', 'Les cumuls annuels sont incomplets'), seeOriginal);
+    } else {
+      const calcNetY = r2(S.grossYtd - S.taxesYtd - sum(S.groups.map((g) => g.ytd)));
+      const ytdOff = ytdSections.filter((s) => !s.matches);
       chk({
         group: 'math',
         id: 'netYtd',
         status: near(calcNetY, S.netYtd, 0.02) && !ytdOff.length ? 'ok' : 'warn',
         title: T('Year-to-date totals are consistent', 'Les cumuls annuels sont cohérents'),
+        bad: T('Year-to-date totals differ', 'Les cumuls annuels diffèrent'),
         detail: (L) =>
           (L.lang === 'fr'
-            ? `Brut cumulé ${fmt(L, S.grossYtd)} − retenues = net cumulé ${fmt(L, calcNetY)}`
-            : `YTD gross ${fmt(L, S.grossYtd)} − withholdings = YTD net ${fmt(L, calcNetY)}`) +
-          (near(calcNetY, S.netYtd, 0.02)
-            ? ''
-            : L.lang === 'fr'
-              ? `; le talon indique ${fmt(L, S.netYtd)}`
-              : `; the payslip shows ${fmt(L, S.netYtd)}`) +
-          ytdOff
-            .map(([t, a, b]) =>
-              L.lang === 'fr'
-                ? `. Les cumuls des lignes « ${t || '?'} » font ${fmt(L, a)}, mais le total cumulé est de ${fmt(L, b)}`
-                : `. The year-to-date lines of “${t || '?'}” add up to ${fmt(L, a)}, but the year-to-date total is ${fmt(L, b)}`,
-            )
-            .join(''),
+            ? `Net cumulé calculé ${fmt(L, calcNetY)} · net indiqué ${fmt(L, S.netYtd)}`
+            : `Calculated YTD net ${fmt(L, calcNetY)} · printed YTD net ${fmt(L, S.netYtd)}`) +
+          ytdOff.map((s) => '. ' + s.description(L)).join(''),
       });
     }
-    if (A.payments.length && S.net != null) {
+    if (A.payments.length && (S.net == null || A.payments.some((p) => !Number.isFinite(p.amount)))) {
+      unavailable(
+        'deposit',
+        T('The deposit could not be checked', 'Le dépôt n’a pas pu être vérifié'),
+        S.net == null
+          ? T('The current net pay is missing.', 'La paie nette de cette période est manquante.')
+          : T('At least one payment amount is unreadable.', 'Au moins un montant de dépôt est illisible.'),
+      );
+    } else if (A.payments.length) {
       const dep = sum(A.payments.map((p) => p.amount));
       chk({
         group: 'math',
         id: 'deposit',
-        status: near(dep, S.net) ? 'ok' : 'warn',
-        title: T('Net pay matches the bank deposit', 'La paie nette correspond au dépôt bancaire'),
-        bad: T('Net pay doesn’t match the bank deposit', 'La paie nette ne correspond pas au dépôt bancaire'),
-        detail: (L) => `${A.payments.map((p) => `${p.bank} ${fmt(L, p.amount)}`).join(', ')}`,
+        status: near(dep, S.net, 0.005) ? 'ok' : 'warn',
+        title: T('Deposits add up to net pay', 'Le total des dépôts correspond à la paie nette'),
+        bad: T('Deposits differ from net pay', 'Le total des dépôts diffère de la paie nette'),
+        detail: (L) => A.payments.map((p) => `${p.bank} ${fmt(L, p.amount)}`).join(' + ') + ` = ${fmt(L, dep)}`,
       });
     }
-    const priced = curE.filter((e) => e.hours && e.rate && e.cat !== 'unpaid');
-    const lineBad = priced.filter((e) => e.amount != null && !near(r2(e.hours * e.rate), e.amount, 0.011));
+    const hourly = curE.filter((e) => e.hours && e.cat !== 'unpaid');
+    const priced = hourly.filter((e) => e.rate != null && e.amount != null);
+    const unpriced = hourly.filter((e) => e.rate == null || e.amount == null);
+    if (unpriced.length)
+      unavailable(
+        'incompleteLines',
+        (L) =>
+          L.lang === 'fr'
+            ? `Taux ou montant manquant pour ${unpriced.length} ligne${unpriced.length > 1 ? 's' : ''}`
+            : `Missing rate or amount on ${unpriced.length} line${unpriced.length > 1 ? 's' : ''}`,
+        (L) => unpriced.map((e) => `${e.desc} · ${L.num(e.hours)} h`).join(', '),
+      );
+    const lineBad = priced.filter((e) => !near(r2(e.hours * e.rate), e.amount, 0.011));
     const lineCount = priced.length;
     if (lineCount)
       chk({
@@ -691,28 +909,137 @@
         status: lineBad.length ? 'warn' : 'ok',
         title: (L) =>
           L.lang === 'fr'
-            ? `Heures × taux = montant (${lineCount} ligne${lineCount > 1 ? 's' : ''})`
-            : `Hours × rate = amount (${lineCount} line${lineCount > 1 ? 's' : ''})`,
+            ? `Heures × taux (${lineCount} ligne${lineCount > 1 ? 's' : ''} vérifiée${lineCount > 1 ? 's' : ''})`
+            : `Hours × rate (${lineCount} line${lineCount > 1 ? 's' : ''} checked)`,
         detail: (L) =>
           lineBad.length
-            ? lineBad.map((e) => `${e.desc}: ${L.num(e.hours)} × ${L.money(e.rate)} ≠ ${L.money(e.amount)}`).join('; ')
+            ? lineBad.map((e) => `${e.desc} · ${L.num(e.hours)} × ${L.money(e.rate)} ≠ ${L.money(e.amount)}`).join('. ')
             : L.lang === 'fr'
-              ? 'Chaque ligne de cette paie se recalcule exactement.'
-              : 'Every line on this pay recalculates exactly.',
+              ? 'Les montants vérifiés concordent à un cent près.'
+              : 'The amounts checked agree to within one cent.',
       });
 
     // --- government plans ---
     A.govChecks = {};
     const pens = tw.provSubject ? tw.provSubject.cur : S.gross;
     if (gov && S.gross != null && A.province === 'QC') {
-      const prevYtd = (t) => (t ? r2((t.ytd || 0) - (t.amount || 0)) : 0);
-      // QPP
-      const q = tx('qpp');
-      if (q && gov.qpp) {
-        const qppFor = (n) => r2(Math.min(Math.max(0, pens - gov.qpp.exempt / n) * gov.qpp.rate, Math.max(0, gov.qpp.max - prevYtd(q))));
-        const n = Ps.reduce((b, c) => (Math.abs(qppFor(c) - q.amount) < Math.abs(qppFor(b) - q.amount) ? c : b), P);
+      const prevYtd = (t) => r2(t.ytd - t.amount);
+      const complete = (t) => t?.amount != null && t.ytd != null;
+      const q = tx('qpp'),
+        q2 = tx('qpp2'),
+        e = tx('ei'),
+        qp = tx('qpip');
+      const qppAmt = q?.amount ?? 0,
+        q2Amt = q2?.amount ?? 0;
+      const ytdP = tw.provSubject ? tw.provSubject.ytd : S.grossYtd;
+      const fedT = tx('fedTax'),
+        qcT = tx('qcTax');
+      const F = edition(gov.fed, H.payDate),
+        Q = edition(gov.qc, H.payDate);
+      const canQpp = complete(q) && gov.qpp && pens != null;
+      const canFed =
+        F &&
+        fedT?.amount != null &&
+        tw.fedTaxable?.cur != null &&
+        A.claims.fed != null &&
+        gov.qpp &&
+        gov.ei &&
+        gov.qpip &&
+        complete(q) &&
+        complete(e) &&
+        complete(qp);
+      const canQC = Q && qcT?.amount != null && tw.provTaxable?.cur != null && A.claims.prov != null;
+      const maxed = (t, max) => t.ytd >= max;
+      const qppFor = (n) =>
+        r2(Math.min(Math.max(0, pens - PD.qppExemption(gov.qpp, n)) * gov.qpp.rate, Math.max(0, gov.qpp.max - prevYtd(q))));
+      const fedFor = (n) => {
+        const Aann = n * tw.fedTaxable.cur;
+        const basic = PD.federalBracketTax(Aann, F);
+        const K1 = F.low * A.claims.fed;
+        // once a yearly maximum is reached (even during this pay), the CRA formula uses the maximum for the rest of the year
+        const qppBaseMax = (gov.qpp.mga - gov.qpp.exempt) * gov.qpp.base;
+        const qppBase = maxed(q, gov.qpp.max) ? qppBaseMax : Math.min(n * qppAmt * (gov.qpp.base / gov.qpp.rate), qppBaseMax);
+        const eiC = maxed(e, gov.ei.max) ? gov.ei.max : Math.min(n * (e ? e.amount : 0), gov.ei.max);
+        const qpC = maxed(qp, gov.qpip.max) ? gov.qpip.max : Math.min(n * (qp ? qp.amount : 0), gov.qpip.max);
+        const K2 = F.low * (qppBase + eiC + qpC);
+        const K4 = F.low * Math.min(Aann, F.cea);
+        const T3 = Math.max(0, basic - K1 - K2 - K4);
+        return r2((T3 * (1 - F.abatement)) / n + (A.extraTax.fed || 0));
+      };
+      const qcFor = (n) => {
+        const subjAnn = n * (tw.provSubject?.cur ?? tw.provTaxable.cur);
+        const Y = n * tw.provTaxable.cur - Math.min(Q.workerRate * subjAnn, Q.workerMax);
+        return r2(Math.max(0, rqTax(Y, Q.th, Q.rates) - Q.low * A.claims.prov) / n + (A.extraTax.prov || 0));
+      };
+
+      // A capped QPP contribution can match multiple schedules. Resolve a tie only
+      // if the available taxes agree on one candidate. Never fit each tax separately.
+      if (Ps.length > 1) {
+        const matches = canQpp ? Ps.filter((n) => near(qppFor(n), q.amount, 0.02)) : [];
+        const choices = matches.length ? matches : Ps;
+        const supported =
+          choices.length === 1
+            ? choices
+            : choices.filter((n) => (!canFed || near(fedFor(n), fedT.amount)) && (!canQC || near(qcFor(n), qcT.amount)));
+        if (supported.length === 1) {
+          A.meta.Pyear = supported[0];
+          A.meta.P = cadence(supported[0]);
+          A.meta.frequencyUncertain = false;
+        }
+      }
+      if (A.meta.frequencyUncertain)
+        chk({
+          group: 'gov',
+          id: 'frequency',
+          status: 'info',
+          outcome: 'unavailable',
+          title: T('Pay schedule needs confirmation', 'Fréquence de paie à confirmer'),
+          detail: T(
+            'Confirm the number of pays this year to check the pension and income tax estimates.',
+            'Confirmez le nombre de paies cette année pour vérifier la rente et les estimations d’impôt.',
+          ),
+        });
+
+      // The absence of a plan can reflect eligibility, a correction or missing data.
+      // Flag it for review without asserting an amount is owed.
+      const required = [
+        ['qpp', q, gov.qpp && (q || S.gross > 0), pens != null],
+        ['ei', e, gov.ei && (e || S.gross > 0), true],
+        ['qpip', qp, gov.qpip && (qp || S.gross > 0), true],
+        ['qpp2', q2, gov.qpp?.rate2 && (q2 || ytdP > gov.qpp.mga), pens != null && ytdP != null],
+      ];
+      for (const [kind, row, applicable, basis] of required) {
+        if (!applicable || (complete(row) && basis)) continue;
+        chk({
+          group: 'gov',
+          id: 'missing-' + kind,
+          status: 'info',
+          outcome: 'unavailable',
+          title: (L) => (L.lang === 'fr' ? `${L.kind(kind)} à vérifier` : `Review ${L.kind(kind)}`),
+          detail: T(
+            'A contribution or earnings figure is missing or ambiguous. Confirm eligibility, exemptions and totals with payroll.',
+            'Une cotisation ou un revenu est manquant ou ambigu. Vérifiez l’admissibilité, les exemptions et les cumuls avec le service de la paie.',
+          ),
+        });
+      }
+      // A genuinely wrong deduction must not disappear merely because the calendar
+      // is uncertain. Warn only when every plausible calculation disagrees.
+      if (canQpp && !A.meta.Pyear && Ps.length && Ps.every((n) => !near(qppFor(n), q.amount, 0.02)))
+        chk({
+          group: 'gov',
+          id: 'qpp',
+          status: 'warn',
+          title: T(
+            'QPP contribution doesn’t match any plausible schedule',
+            'La cotisation au RRQ ne correspond à aucune fréquence possible',
+          ),
+          detail: (L) =>
+            Ps.map((n) => `${n} ${L.lang === 'fr' ? 'paies' : 'pays'} · ${fmt(L, qppFor(n))}`).join(', ') +
+            `. Workday · ${fmt(L, q.amount)}`,
+        });
+      if (canQpp && A.meta.Pyear) {
+        const n = A.meta.Pyear;
         const exp = qppFor(n);
-        A.meta.Pyear = n;
         A.govChecks.qpp = { expected: exp, max: gov.qpp.max, pays: n };
         const ex = (L) =>
           n !== P
@@ -728,13 +1055,12 @@
           bad: T(`QPP contribution doesn’t match the ${year} formula`, `La cotisation au RRQ ne correspond pas à la formule ${year}`),
           detail: (L) =>
             L.lang === 'fr'
-              ? `(${fmt(L, pens)} − exemption ${fmt(L, gov.qpp.exempt / n)}${ex(L)}) × ${L.pct(gov.qpp.rate * 100, 2)} = ${fmt(L, exp)}; Workday : ${fmt(L, q.amount)}`
-              : `(${fmt(L, pens)} − ${fmt(L, gov.qpp.exempt / n)} exemption${ex(L)}) × ${L.pct(gov.qpp.rate * 100, 2)} = ${fmt(L, exp)}; Workday: ${fmt(L, q.amount)}`,
+              ? `(${fmt(L, pens)} − exemption ${fmt(L, PD.qppExemption(gov.qpp, n))}${ex(L)}) × ${L.pct(gov.qpp.rate * 100, 2)} = ${fmt(L, exp)}; Workday : ${fmt(L, q.amount)}`
+              : `(${fmt(L, pens)} − ${fmt(L, PD.qppExemption(gov.qpp, n))} exemption${ex(L)}) × ${L.pct(gov.qpp.rate * 100, 2)} = ${fmt(L, exp)}; Workday: ${fmt(L, q.amount)}`,
         });
       }
       // EI
-      const e = tx('ei');
-      if (e && gov.ei) {
+      if (complete(e) && gov.ei) {
         const exp = r2(Math.min(S.gross * gov.ei.rate, Math.max(0, gov.ei.max - prevYtd(e))));
         const expYtd = r2(Math.min((S.grossYtd || 0) * gov.ei.rate, gov.ei.max));
         // Workday rounds on the year-to-date total, so a few cents' catch-up is fine when the year's total is right
@@ -760,8 +1086,7 @@
         });
       }
       // QPIP
-      const qp = tx('qpip');
-      if (qp && gov.qpip) {
+      if (complete(qp) && gov.qpip) {
         const exp = r2(Math.min(S.gross * gov.qpip.rate, Math.max(0, gov.qpip.max - prevYtd(qp))));
         A.govChecks.qpip = { expected: exp, max: gov.qpip.max };
         chk({
@@ -781,9 +1106,7 @@
         });
       }
       // QPP2: 4% on pensionable pay between the first and second ceilings, once the year-to-date total passes the first.
-      const q2 = tx('qpp2');
-      if (q2 && gov.qpp && gov.qpp.rate2) {
-        const ytdP = tw.provSubject ? tw.provSubject.ytd : S.grossYtd;
+      if (complete(q2) && gov.qpp?.rate2 && ytdP != null && pens != null) {
         const prevP = r2((ytdP || 0) - pens);
         const band = Math.max(0, Math.min(ytdP || 0, gov.qpp.mga2) - Math.max(prevP, gov.qpp.mga));
         const exp = r2(Math.min(band * gov.qpp.rate2, Math.max(0, gov.qpp.max2 - prevYtd(q2))));
@@ -808,10 +1131,8 @@
       }
 
       // Taxable wages reconciliation
-      const qppAmt = q ? q.amount : 0;
-      const q2Amt = q2 ? q2.amount || 0 : 0;
       // the deductible part of QPP needs that year's rates; without them the taxable wages aren't explained
-      const enhDed = gov.qpp ? r2(qppAmt * (gov.qpp.enh / gov.qpp.rate)) : null;
+      const enhDed = gov.qpp && q?.amount != null && (!q2 || q2.amount != null) ? r2(qppAmt * (gov.qpp.enh / gov.qpp.rate)) : null;
       const pensionEE = dedSum('pension') + dedSum('rrsp');
       const union = dedSum('union');
       const provTB = sum(
@@ -886,29 +1207,8 @@
           ? ` Les tables de la paie peuvent s’écarter un peu de la formule; un écart qui revient chaque semaine vaut une question à la paie.`
           : ` Payroll’s tables can differ a little from the formula; a gap that comes back every week is worth asking payroll about.`;
       };
-      const fedT = tx('fedTax');
-      const F = edition(gov.fed, H.payDate);
-      // the number of pays QPP was worked out with, or whichever of the year's possible counts fits best
-      const maxed = (t, max) => !!t && (t.ytd || 0) >= max - 0.01;
-      const best = (f, amt) =>
-        A.meta.Pyear ? A.meta.Pyear : Ps.reduce((b, c) => (Math.abs(f(c) - amt) < Math.abs(f(b) - amt) ? c : b), P);
-      if (F && fedT && tw.fedTaxable && A.claims.fed != null && gov.qpp && gov.ei && gov.qpip) {
-        // the credits need all three plans
-        const fedFor = (n) => {
-          const Aann = n * tw.fedTaxable.cur;
-          const basic = progressive(Aann, F.th, F.rates);
-          const K1 = F.low * A.claims.fed;
-          // once a yearly maximum is reached (even during this pay), the CRA formula uses the maximum for the rest of the year
-          const qppBaseMax = (gov.qpp.mga - gov.qpp.exempt) * gov.qpp.base;
-          const qppBase = maxed(q, gov.qpp.max) ? qppBaseMax : Math.min(n * qppAmt * (gov.qpp.base / gov.qpp.rate), qppBaseMax);
-          const eiC = maxed(e, gov.ei.max) ? gov.ei.max : Math.min(n * (e ? e.amount : 0), gov.ei.max);
-          const qpC = maxed(qp, gov.qpip.max) ? gov.qpip.max : Math.min(n * (qp ? qp.amount : 0), gov.qpip.max);
-          const K2 = F.low * (qppBase + eiC + qpC);
-          const K4 = F.low * Math.min(Aann, F.cea);
-          const T3 = Math.max(0, basic - K1 - K2 - K4);
-          return r2((T3 * (1 - F.abatement)) / n + (A.extraTax.fed || 0));
-        };
-        const n = best(fedFor, fedT.amount);
+      if (canFed && A.meta.Pyear) {
+        const n = A.meta.Pyear;
         const Aann = n * tw.fedTaxable.cur;
         const est = fedFor(n);
         const diff = r2(fedT.amount - est);
@@ -939,20 +1239,13 @@
             taxGap(L, diff),
         });
       }
-      const qcT = tx('qcTax');
-      const Q = edition(gov.qc, H.payDate);
-      if (Q && qcT && tw.provTaxable && A.claims.prov != null) {
-        const qcFor = (n) => {
-          const subjAnn = n * (tw.provSubject ? tw.provSubject.cur : tw.provTaxable.cur);
-          const Y = n * tw.provTaxable.cur - Math.min(Q.workerRate * subjAnn, Q.workerMax);
-          return r2(Math.max(0, rqTax(Y, Q.th, Q.rates) - Q.low * A.claims.prov) / n + (A.extraTax.prov || 0));
-        };
-        const P = best(qcFor, qcT.amount);
-        const subjAnn = P * (tw.provSubject ? tw.provSubject.cur : tw.provTaxable.cur);
+      if (canQC && A.meta.Pyear) {
+        const P = A.meta.Pyear;
+        const subjAnn = P * (tw.provSubject?.cur ?? tw.provTaxable.cur);
         const Y = P * tw.provTaxable.cur - Math.min(Q.workerRate * subjAnn, Q.workerMax);
         const est = qcFor(P);
         const diff = r2(qcT.amount - est);
-        A.govChecks.qcTax = { expected: est, annualTaxable: Y };
+        A.govChecks.qcTax = { expected: est, annualTaxable: Y, pays: P };
         chk({
           group: 'gov',
           id: 'qcTax',
@@ -1004,6 +1297,16 @@
       // TD1 claims
       if (A.claims.fed != null && F)
         A.claimInfo = { fedIsBasic: near(A.claims.fed, F.bpa, 0.5), provIsBasic: near(A.claims.prov, Q ? Q.bpa : -1, 0.5) };
+    } else if (A.province === 'mixed') {
+      unavailable(
+        'mixedProvince',
+        T('More than one province may apply', 'Plus d’une province peut être en cause'),
+        T(
+          'CPP and Québec plan entries appear together. Ask payroll for the earnings per province before checking annual limits.',
+          'Des lignes du RPC et des régimes québécois figurent ensemble. Demandez le revenu par province à la paie avant de vérifier les plafonds.',
+        ),
+        'gov',
+      );
     } else if (A.province === 'other') {
       chk({
         group: 'gov',
@@ -1011,8 +1314,8 @@
         status: 'info',
         title: T('Government checks are for Québec payslips', 'Les vérifications gouvernementales visent les talons du Québec'),
         detail: T(
-          'This payslip has CPP instead of QPP and QPIP, so it’s from outside Québec. Contribution and tax checks are skipped; the arithmetic checks still run.',
-          'Ce talon contient le RPC plutôt que le RRQ et le RQAP : il vient de l’extérieur du Québec. Les vérifications des cotisations et de l’impôt sont sautées; les vérifications arithmétiques s’appliquent.',
+          'This payslip does not establish Québec employment. We check the arithmetic without applying Québec contribution limits or tax formulas.',
+          'Ce talon ne confirme pas un emploi au Québec. Les calculs sont vérifiés sans appliquer les plafonds de cotisation ou les formules fiscales du Québec.',
         ),
       });
     } else if (!gov) {
@@ -1031,33 +1334,86 @@
       });
     }
 
+    // Income tax needs both a basis and a claim. A skipped calculation is a
+    // first-class result even when the arithmetic reconciles perfectly.
+    if (gov && A.province === 'QC' && !A.checks.some((c) => c.id === 'frequency' || c.id === 'partParams')) {
+      for (const [id, jurisdiction, label] of [
+        ['fedTax', 'fed', T('Federal income tax', 'Impôt fédéral')],
+        ['qcTax', 'prov', T('Québec income tax', 'Impôt du Québec')],
+      ]) {
+        if (A.checks.some((c) => c.id === id)) continue;
+        const reason =
+          A.claims[jurisdiction] == null
+            ? T('tax claim unavailable', 'montant de la déclaration manquant')
+            : tw[jurisdiction + 'Taxable']?.cur == null
+              ? T('taxable pay unavailable', 'salaire imposable manquant')
+              : tx(id)?.amount == null
+                ? T('withholding unavailable', 'retenue manquante')
+                : T('estimate unavailable', 'estimation indisponible');
+        unavailable(
+          'skipped-' + id,
+          (L) => `${label(L)} · ${reason(L)}`,
+          T('There is not enough information for this estimate.', 'Les données ne suffisent pas pour cette estimation.'),
+          'gov',
+        );
+      }
+    } else if (gov && A.province == null) {
+      unavailable(
+        'province',
+        T('The province of employment is unclear', 'La province d’emploi est incertaine'),
+        T('Contribution and tax checks are unavailable.', 'Les cotisations et les impôts n’ont pas pu être vérifiés.'),
+        'gov',
+      );
+    }
+
     /* ---- annual maximum progress ---- */
     A.taxes.forEach((t) => {
-      if (!gov) return;
+      if (!gov || A.province !== 'QC') return;
       const m = { qpp: gov.qpp && gov.qpp.max, qpp2: gov.qpp && gov.qpp.max2, ei: gov.ei && gov.ei.max, qpip: gov.qpip && gov.qpip.max }[
         t.kind
       ];
-      if (m) {
+      if (m && t.ytd != null) {
         t.annualMax = m;
-        t.maxPct = Math.min(1, (t.ytd || 0) / m);
-        t.maxReached = (t.ytd || 0) >= m - 0.01;
+        t.maxPct = Math.max(0, Math.min(1, t.ytd / m));
+        t.maxReached = t.ytd === m;
+        t.excess = r2(Math.max(0, t.ytd - m));
+        if (t.excess) {
+          // A zero deduction today does not validate an excessive annual figure.
+          const current = A.checks.find((c) => c.id === t.kind);
+          const issue = {
+            group: 'gov',
+            id: t.kind,
+            status: 'warn',
+            outcome: 'different',
+            title: (L) =>
+              L.lang === 'fr'
+                ? `${L.kind(t.kind)} dépasse le maximum annuel de ${fmt(L, t.excess)}`
+                : `${L.kind(t.kind)} exceeds the annual maximum by ${fmt(L, t.excess)}`,
+            detail: (L) =>
+              L.lang === 'fr'
+                ? `Cumul de ${fmt(L, t.ytd)} et maximum de ${fmt(L, m)} pour ${year}. Vérifiez les corrections et les changements de province avec la paie.`
+                : `Year to date ${fmt(L, t.ytd)} against a ${year} maximum of ${fmt(L, m)}. Check corrections and province changes with payroll.`,
+          };
+          if (current) Object.assign(current, issue);
+          else chk(issue);
+        }
       }
       t.pctOfGross = S.gross ? (t.amount || 0) / S.gross : null;
-      t.expected = A.govChecks && A.govChecks[t.kind] ? A.govChecks[t.kind].expected : null;
+      t.expected = t.excess ? null : (A.govChecks[t.kind]?.expected ?? null);
     });
     /* when each yearly maximum will be reached at this pace */
     A.projections = {};
     if (gov && H.payDate && A.province === 'QC') {
       A.taxes.forEach((t) => {
-        if (!t.annualMax) return;
+        if (!t.annualMax || t.excess) return;
         if (t.maxReached) {
           A.projections[t.kind] = { reached: true, thisPay: (t.amount || 0) > 0, perPay: t.amount };
           return;
         }
-        if (!t.amount || t.amount <= 0) return;
+        if (!t.amount || t.amount <= 0 || A.meta.frequencyUncertain || t.ytd < 0) return;
         const remaining = r2(t.annualMax - (t.ytd || 0));
         const n = Math.ceil(remaining / t.amount - 1e-9);
-        const iso = new Date(Date.parse(H.payDate + 'T12:00:00Z') + n * days * 864e5).toISOString().slice(0, 10);
+        const iso = futurePay(H.payDate, A.meta.P, n);
         A.projections[t.kind] = { n, date: iso, thisYear: iso.slice(0, 4) === String(year), perPay: t.amount, remaining };
       });
     }
@@ -1138,16 +1494,13 @@
         }
       }
       // shift premiums
-      const prem = curE.filter((x) => x.cat === 'evening' || x.cat === 'night');
-      const premRates = [...new Set(prem.map((x) => x.rate))];
-      premRates.forEach((rate) => {
-        const kind =
-          Math.abs(rate - ag.shiftPremium.evening) < 0.005 ? 'evening' : Math.abs(rate - ag.shiftPremium.night) < 0.005 ? 'night' : null;
-        const lbl = prem.find((x) => x.rate === rate).cat;
-        const ok = kind === lbl;
+      const prem = curE.filter((x) => !x.retro && (x.cat === 'evening' || x.cat === 'night'));
+      const premRates = new Map(prem.map((x) => [x.cat + '-' + x.rate, x]));
+      premRates.forEach(({ cat: lbl, rate }, id) => {
+        const ok = rate != null && Math.abs(rate - ag.shiftPremium[lbl]) < 0.005;
         chk({
           group: 'agreement',
-          id: 'shift-' + rate,
+          id: 'shift-' + id,
           status: ok ? 'ok' : 'warn',
           title: (L) =>
             lbl === 'evening'
@@ -1181,16 +1534,22 @@
       }
       // overtime multiplier
       curE
-        .filter((x) => x.cat === 'overtime' && x.rate)
+        .filter((x) => !x.retro && x.cat === 'overtime' && x.rate)
         .forEach((o) => {
-          const baseRate = A.mainRate;
+          // On a mixed-rate slip, only a matching work code can identify the correct base.
+          const sameCode = regs.filter((r) => codeKey(o) && codeKey(r) === codeKey(o));
+          const rates = [...new Set((sameCode.length ? sameCode : regs).map((r) => r.rate))];
+          const baseRate = rates.length === 1 ? rates[0] : null;
           const expected = baseRate ? r2(baseRate * (o.mult || 1.5)) : null;
           chk({
             group: 'agreement',
             id: 'ot-' + o.desc,
             status: expected && Math.abs(expected - o.rate) < 0.02 ? 'ok' : 'info',
             title: (L) => (L.lang === 'fr' ? `Temps supplémentaire payé à ${L.money(o.rate)}/h` : `Overtime paid at ${L.money(o.rate)}/h`),
-            detail: (L) => `${L.num(o.mult || 1.5)} × ${L.money(baseRate)} = ${L.money(expected)}` + PD.agText(ag, L.lang, 'otRule'),
+            detail:
+              expected == null
+                ? T('The applicable regular rate is unclear.', 'Le taux régulier applicable est incertain.')
+                : (L) => `${L.num(o.mult || 1.5)} × ${L.money(baseRate)} = ${L.money(expected)}` + PD.agText(ag, L.lang, 'otRule'),
           });
         });
       // pension contributions, at the rate the pack gives (and its extra rate after some years)
@@ -1313,14 +1672,26 @@
     );
 
     /* ---- headline ---- */
-    const counted = A.checks.filter((c) => c.status !== 'info');
-    A.checkStats = {
+    const stats = {
       total: A.checks.length,
-      ok: A.checks.filter((c) => c.status === 'ok' || c.status === 'okish').length,
-      warn: A.checks.filter((c) => c.status === 'warn').length,
-      info: A.checks.filter((c) => c.status === 'info').length,
-      counted: counted.length,
+      ok: 0,
+      warn: 0,
+      info: 0,
+      verified: 0,
+      estimate: 0,
+      close: 0,
+      different: 0,
+      unavailable: 0,
+      note: 0,
     };
+    for (const check of A.checks) {
+      check.outcome = outcome(check);
+      stats[check.outcome]++;
+      if (check.status !== 'okish') stats[check.status]++;
+    }
+    stats.review = stats.total - stats.ok;
+    A.incomplete = stats.unavailable > 0;
+    A.checkStats = stats;
     /* ---- time off left: sick days, banked hours, vacation (also used by the assistant) ---- */
     {
       const plan = (re, not) => A.absences.find((x) => re.test(x.desc) && !(not && not.test(x.desc)));

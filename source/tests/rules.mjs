@@ -3,7 +3,7 @@
 //        PAYSLIPS="a.pdf b.pdf" node tests/rules.mjs   (also: every real payslip passes every check)
 import * as pdfjs from '../node_modules/pdfjs-dist/legacy/build/pdf.mjs';
 import fs from 'fs';
-import { fixtures, makePayslip, PD, VARIANTS } from './fixtures.mjs';
+import { fixtures, makePayslip, payslipPdf, PD, VARIANTS } from './fixtures.mjs';
 const F = await fixtures();
 PD.PACKS = JSON.parse(fs.readFileSync(new URL('../packs.enc.json', import.meta.url), 'utf8')).concat([F.pack]);
 let fails = 0;
@@ -46,6 +46,29 @@ for (const [y, g] of Object.entries(PD.GOV)) {
     k(60000) === 2717 && k(120000) === 8151 && k(200000) === 10465,
     `${k(60000)}, ${k(120000)}, ${k(200000)}`,
   );
+}
+
+// Published 2027 brackets, including the last dollar before each new rate.
+{
+  const { fed, qc, qpp } = PD.GOV[2027];
+  const brackets = (tax, limits, rates, constants) =>
+    limits.every((limit, i) =>
+      [limit, limit + 1].every((income, offset) => r2(tax(income)) === r2(income * rates[i + offset] - constants[i + offset])),
+    );
+  ok(
+    '2027 federal thresholds, rates and K constants (T4127, table 8.1)',
+    brackets(
+      (income) => PD.federalBracketTax(income, fed),
+      [60044, 120088, 186157, 265203],
+      [0.14, 0.205, 0.26, 0.29, 0.33],
+      [0, 3903, 10508, 16092, 26701],
+    ),
+  );
+  ok(
+    '2027 Québec thresholds, rates and K constants (TP-1015.F, p. 14)',
+    brackets((income) => PD.rqTax(income, qc.th, qc.rates), [56055, 112105, 136410], [0.14, 0.19, 0.24, 0.2575], [0, 2802, 8408, 10795]),
+  );
+  ok('2027 QPP exemption drops fractions of a cent', PD.qppExemption(qpp, 52) === 67.3 && PD.qppExemption(qpp, 26) === 134.61);
 }
 
 // 2. the calendar: some years hold 53 weekly pay dates
@@ -139,20 +162,22 @@ ok(
 //    rules of their own date, and a figure changed on purpose (with the totals that follow from it) is caught by its own check
 const files = [F.payslip, F.y52, ...(process.env.PAYSLIPS || '').split(/\s+/).filter(Boolean)];
 const opened = {};
-for (const f of files) {
+for (const [index, f] of files.entries()) {
+  const personal = index >= 2;
+  const label = personal ? `private payslip ${index - 1}` : `fixture ${index + 1}`;
   const { pages } = await PD.extractPages(pdfjs, new Uint8Array(fs.readFileSync(f)));
   const p = PD.parsePayslip(pages);
   await PD.unlockFor(p.header);
   const A = PD.analyze(p);
   const bad = A.checks.filter((c) => c.status === 'warn').map((c) => c.id);
-  ok(`payslip of ${p.header.payDate}: ${A.checks.length} checks, none flagged`, !bad.length, bad.join(', '));
+  ok(`${label}: ${A.checks.length} checks, none flagged`, !bad.length, personal ? '' : bad.join(', '));
   for (const id of ['fedTax', 'qcTax']) {
     const c = A.checks.find((x) => x.id === id);
     if (c)
       ok(
-        `payslip of ${p.header.payDate}: ${id} matches Workday to the cent`,
+        `${label}: ${id} matches Workday to the cent`,
         c.status === 'ok',
-        `${c.status}, expected ${A.govChecks[id].expected}`,
+        personal ? c.status : `${c.status}, expected ${A.govChecks[id].expected}`,
       );
   }
 
@@ -187,7 +212,7 @@ for (const f of files) {
     const warns = B.checks.filter((c) => c.status === 'warn').map((c) => c.id);
     const missed = want.filter((w) => !warns.includes(w)),
       extra = warns.filter((w) => !want.includes(w) && !allow.includes(w));
-    ok(`${p.header.payDate}, planted: ${name}`, !missed.length && !extra.length, `flagged: ${warns.join(', ') || 'nothing'}`);
+    ok(`${label}, planted: ${name}`, !missed.length && !extra.length, personal ? '' : `flagged: ${warns.join(', ') || 'nothing'}`);
   };
   planted('EI $1 too high is flagged', (q) => bumpTax(q, 'ei', 1), ['ei']);
   planted('EI 1¢ off (Workday rounding) passes', (q) => bumpTax(q, 'ei', -0.01, 0.01), []);
@@ -235,7 +260,7 @@ for (const f of files) {
       const B = PD.analyze(q),
         ft = B.checks.find((c) => c.id === 'fedTax');
       ok(
-        `${p.header.payDate}, planted: EI maximum reached, federal tax estimate still fits`,
+        `${label}, planted: EI maximum reached, federal tax estimate still fits`,
         ft && ft.status !== 'info' && ft.status !== 'warn',
         ft && ft.status,
       );
@@ -251,6 +276,50 @@ const open = async (f) => {
   return { p, ag, A: PD.analyze(p) };
 };
 const warnsOf = (A) => A.checks.filter((c) => c.status === 'warn').map((c) => c.id);
+{
+  // Independent reference case: $1,600 weekly gross, $16.90 Québec benefit, $72 pension, $20.80 dues and $15.50 enhanced QPP.
+  // Annual federal taxable $77,568.40, Québec $78,033.80 after the $1,495 worker deduction.
+  const wages = (ytd) => () => [['Heures régulières', 40, 40, ytd / 40, ytd]];
+  const january = makePayslip({ start: '2026-12-25', back: 43, rows: wages(1600), prev: { qpp: 0 } });
+  const { pages } = await PD.extractPages(pdfjs, new Uint8Array(await payslipPdf(january)));
+  const parsed = PD.parsePayslip(pages);
+  const A = PD.analyze(parsed),
+    g = A.govChecks;
+  ok(
+    'December 2026 work paid in January 2027 uses all five 2027 checks',
+    A.meta.periodEnd === '2026-12-31' &&
+      A.meta.payDate === '2027-01-05' &&
+      A.meta.year === 2027 &&
+      !A.checks.some((c) => c.id === 'partParams') &&
+      !warnsOf(A).length &&
+      g.qpp.expected === 97.62 &&
+      g.ei.expected === 20.64 &&
+      g.qpip.expected === 6.88 &&
+      A.claims.fed === 16879 &&
+      A.claims.prov === 19549 &&
+      r2(g.fedTax.annualTaxable) === 77568.4 &&
+      r2(g.qcTax.annualTaxable) === 78033.8 &&
+      g.fedTax.expected === 139.68 &&
+      g.qcTax.expected === 178.61,
+  );
+  Object.assign(parsed.withholding[0], { federal: 0, provincial: 16789 });
+  const custom = PD.analyze(parsed).govChecks;
+  ok('2027 uses the printed claims, including zero', custom.fedTax.expected === 177.63 && custom.qcTax.expected === 186.04);
+
+  // On the pay that reaches a ceiling only the remaining contribution is due.
+  const cap = (ytd, prev) => PD.analyze(makePayslip({ start: '2027-11-01', rows: wages(ytd), prev })).govChecks;
+  const ei = cap(71000, { ei: 895.26 });
+  const first = cap(76000, { ei: 913.32, qpp: 4600, qpp2: 0 });
+  const second = cap(87000, { ei: 913.32, qpp: 4611.6, qpp2: 377.07 });
+  const parent = cap(106400, { ei: 913.32, qpp: 4611.6, qpp2: 428, qpip: 450.64 });
+  ok('2027 EI stops at $913.32', ei.ei.expected === 18.06 && first.ei.expected === 0);
+  ok(
+    '2027 QPP stops at $4,611.60 and QPP2 starts above $76,700',
+    first.qpp.expected === 11.6 && first.qpp2.expected === 1.74 && second.qpp.expected === 0,
+  );
+  ok('2027 QPP2 stops at $428', second.qpp2.expected === 50.93 && parent.qpp2.expected === 0);
+  ok('2027 QPIP stops at $455.80', parent.qpip.expected === 5.16 && parent.qpip.max === 455.8);
+}
 const L = { lang: 'en', money: (v) => '$' + v.toFixed(2), num: (v) => String(v), pct: (v) => v + '%', date: (d) => d };
 const txt = (x) => (typeof x === 'function' ? x(L) : x && x.en ? x.en : String(x || ''));
 {

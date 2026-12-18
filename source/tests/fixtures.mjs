@@ -62,6 +62,7 @@ export const VARIANTS = {
 };
 
 export async function fixtures(dir = process.env.FIXTURES || '/tmp/pd-fixtures') {
+  dir = path.resolve(dir);
   fs.mkdirSync(dir, { recursive: true });
   const out = { dir };
   const parsed = {};

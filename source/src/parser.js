@@ -23,7 +23,7 @@
       neg = true;
       s = s.slice(1, -1);
     }
-    s = s.replace(/\$|CAD|USD/gi, '').trim();
+    s = s.replace(/^(?:CA\$|US\$|CAD|USD|\$)\s*|\s*(?:CA\$|US\$|CAD|USD|\$)$/gi, '').trim();
     if (/^\+/.test(s)) s = s.slice(1).trim();
     if (/^[-−–]/.test(s)) {
       neg = !neg;
@@ -33,18 +33,85 @@
       neg = !neg;
       s = s.slice(0, -1);
     }
-    s = s.trim();
+    s = s.trim().replace(/^(?:CA\$|US\$|CAD|USD|\$)\s*/i, '');
     if (/^\d{1,3}(,\d{3})*(\.\d+)?$/.test(s) || /^\d+(\.\d+)?$/.test(s)) s = s.replace(/,/g, '');
-    else if (/^\d{1,3}( \d{3})*(,\d+)?$/.test(s) || /^\d+,\d+$/.test(s)) s = s.replace(/ /g, '').replace(',', '.');
+    else if (/^\d{1,3}( \d{3})*([,.]\d+)?$/.test(s) || /^\d+,\d+$/.test(s)) s = s.replace(/ /g, '').replace(',', '.');
     else if (/^\d{1,3}(\.\d{3})*(,\d+)?$/.test(s)) s = s.replace(/\./g, '').replace(',', '.');
     else return NaN;
     const v = parseFloat(s);
-    return isNaN(v) ? NaN : neg ? -v : v;
+    return Number.isFinite(v) ? (neg ? -v : v) : NaN;
   }
   PD.parseNum = parseNum;
   const isNum = (s) => !isNaN(parseNum(s));
-  const DATE_RE = /(\d{1,2})[\/.-](\d{1,2})[\/.-](\d{4})/;
-  const DATE_RANGE_RE = /(\d{1,2}[\/.-]\d{1,2}[\/.-]\d{4})\s*[-–]\s*(\d{1,2}[\/.-]\d{1,2}[\/.-]\d{4})\s*$/;
+  const datePattern = '(?:\\d{4}-\\d{2}-\\d{2}|\\d{1,2}[/.-]\\d{1,2}[/.-]\\d{4})';
+  const DATE_RE = new RegExp('^' + datePattern + '$');
+  const DATE_RANGE_RE = new RegExp('(' + datePattern + ')\\s*[-–—]\\s*(' + datePattern + ')\\s*$');
+  function calendarDate(s, order) {
+    if (!DATE_RE.test(s) || new Set(s.match(/[/.-]/g)).size !== 1) return null;
+    const [a, b, c] = s.split(/[/.-]/).map(Number);
+    const [y, m, d] = /^\d{4}-/.test(s) ? [a, b, c] : order === 'MDY' ? [c, a, b] : order === 'DMY' ? [c, b, a] : [];
+    if (!y || !m || !d || y < 1000 || m > 12 || d > 31) return null;
+    const date = new Date(Date.UTC(y, m - 1, d));
+    return date.getUTCDate() === d ? date.toISOString().slice(0, 10) : null;
+  }
+
+  function lineRange(dm, h) {
+    // Some exports use ISO only in the header. Recognize matching slash-formatted
+    // line dates in that case, leaving ambiguous historical ranges unclassified.
+    const orders = h.dateOrder === 'YMD' ? ['MDY', 'DMY'] : [h.dateOrder];
+    const ranges = orders
+      .map((order) => ({ from: calendarDate(dm[1], order), to: calendarDate(dm[2], order), raw: norm(dm[0]) }))
+      .filter(({ from, to }) => from && to && from <= to);
+    if (ranges.length < 2) return ranges[0];
+    const [a, b] = ranges;
+    if (a.from === b.from && a.to === b.to) return a;
+    return ranges.find((r) => r.from === h.periodStart && r.to === h.periodEnd);
+  }
+
+  // The template language is not a reliable indicator of date order. Consider both readings
+  // of the entire header and accept only calendar-valid periods up to a month long.
+  function resolveDates(out, preferred) {
+    const h = out.header,
+      dates = h.rawDates || [];
+    if (dates.length !== 3) return out.warnings.push(dates.length < 3 ? 'dates-missing' : 'dates-invalid');
+    const orders = dates.every((d) => /^\d{4}-/.test(d)) ? ['YMD'] : ['MDY', 'DMY'];
+    const choices = [];
+    for (const dateOrder of orders) {
+      const [periodStart, periodEnd, payDate] = dates.map((s) => calendarDate(s, dateOrder));
+      if (!periodStart || !periodEnd || !payDate || periodStart > periodEnd || periodEnd > payDate) continue;
+      if ((Date.parse(periodEnd) - Date.parse(periodStart)) / 864e5 >= 31) continue;
+      if (!choices.some((c) => c.periodStart === periodStart && c.periodEnd === periodEnd && c.payDate === payDate))
+        choices.push({ dateOrder, periodStart, periodEnd, payDate });
+    }
+    if (!choices.length) return out.warnings.push('dates-invalid');
+    const selection = choices.length === 1 ? choices[0] : choices.find((c) => c.dateOrder === preferred);
+    if (selection) Object.assign(h, selection);
+    else {
+      h.dateChoices = choices;
+      out.warnings.push('dates-ambiguous');
+    }
+  }
+
+  // A three-place unit price or quantity can look like an integer with a thousands
+  // separator. Prefer an unambiguous line calculation, then the summary's decimal mark.
+  function resolveUnits(v, fields, decimal, warnings) {
+    for (const role of ['hours', 'rate', 'ytdHours', 'available', 'accrued', 'reduced']) {
+      const raw = fields[role];
+      const match = raw && raw.match(/^([+\-−–]?\d{1,3})([,.])(\d{3})$/);
+      if (!match) continue;
+      const fraction = parseNum(match[1] + '.' + match[3]);
+      const whole = parseNum(match[1] + match[3]);
+      if (fraction === whole) continue;
+      const other = role === 'hours' ? v.rate : role === 'rate' ? v.hours : null;
+      const fits = (amount) => Math.abs(other * amount - v.amount) < 0.011;
+      if (other && v.amount != null && fits(fraction) !== fits(whole)) v[role] = fits(fraction) ? fraction : whole;
+      else if (decimal && (role !== 'rate' || match[2] === decimal)) v[role] = match[2] === decimal ? fraction : whole;
+      else {
+        v[role] = null;
+        if (!warnings.includes('number-ambiguous')) warnings.push('number-ambiguous');
+      }
+    }
+  }
 
   /* ---------- label dictionaries (normalized keys) ---------- */
   const L = {
@@ -152,7 +219,7 @@
   }
 
   /* ---------- the parser ---------- */
-  function parsePayslip(pages) {
+  function parsePayslip(pages, opts = {}) {
     const lines = buildLines(pages);
     const out = {
       header: {},
@@ -176,18 +243,21 @@
       // values line: first line below containing a date
       for (let j = hdrIdx + 1; j < Math.min(lines.length, hdrIdx + 6); j++) {
         const ln = lines[j];
-        const dates = ln.items.filter((i) => DATE_RE.test(i.str) && /^\d{1,2}[\/.-]\d{1,2}[\/.-]\d{4}$/.test(i.str));
-        if (dates.length >= 2) {
+        const dates = ln.items.filter((i) => DATE_RE.test(i.str));
+        if (
+          dates.length ||
+          (ln.items.some((i) => Math.abs(i.x0 - nameItem.x0) < 5) && ln.items.some((i) => Math.abs(i.x0 - compItem.x0) < 5))
+        ) {
           const first = ln.items[0];
           out.header.name = Math.abs(first.x0 - nameItem.x0) < 20 && !isNum(first.str) ? first.str : '';
           const comp = ln.items.find((i) => Math.abs(i.x0 - compItem.x0) < 12);
           if (comp) out.header.company = comp.str;
-          const emp = ln.items.find((i) => /^[A-Z]?\d{4,}$/.test(i.str));
+          const emp = ln.items.find((i) => /^[A-Z]?\d{4,}$/.test(i.str) && (!dates.length || i.x1 <= dates[0].x0));
           if (emp) out.header.employeeId = emp.str;
           out.header.rawDates = dates.map((d) => d.str);
           // check number: an item right of the last date
           const last = dates[dates.length - 1];
-          const chk = ln.items.find((i) => i.x0 > last.x1 + 5 && /^\d+$/.test(i.str));
+          const chk = last && ln.items.find((i) => i.x0 > last.x1 + 5 && /^\d+$/.test(i.str));
           if (chk) out.header.checkNumber = chk.str;
           break;
         }
@@ -214,39 +284,18 @@
       }
     } else out.warnings.push('header-not-found');
 
-    // dates: decide MM/DD vs DD/MM
-    if (out.header.rawDates) {
-      const parts = out.header.rawDates.map((d) => d.match(DATE_RE).slice(1, 4).map(Number));
-      const ddmm = parts.some((p) => p[0] > 12) && !parts.some((p) => p[1] > 12);
-      out.header.dateOrder = ddmm ? 'DMY' : 'MDY';
-      const toISO = (p) => {
-        const [a, b, y] = p;
-        const m = ddmm ? b : a;
-        const d = ddmm ? a : b;
-        return `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
-      };
-      const iso = parts.map(toISO);
-      out.header.periodStart = iso[0];
-      out.header.periodEnd = iso[1];
-      out.header.payDate = iso[2] || iso[1];
-    }
-    const toISOAny = (s) => {
-      const m = s.match(DATE_RE);
-      if (!m) return null;
-      const ddmm = out.header.dateOrder === 'DMY';
-      const a = +m[1],
-        b = +m[2],
-        y = +m[3];
-      const mm = ddmm ? b : a,
-        dd = ddmm ? a : b;
-      return `${y}-${String(mm).padStart(2, '0')}-${String(dd).padStart(2, '0')}`;
-    };
+    resolveDates(out, opts.dateOrder);
 
     /* --- summary (Actuel / Cumul annuel) --- */
+    let decimal;
     const curIdx = lines.findIndex((ln) => isLabel(ln.items[0].str, L.current) && ln.items.filter((i) => isNum(i.str)).length >= 3);
     if (curIdx > 0) {
       const curLn = lines[curIdx];
       const ytdLn = lines.slice(curIdx + 1, curIdx + 3).find((ln) => isLabel(ln.items[0].str, L.ytd));
+      const marks = new Set(
+        [curLn, ytdLn].flatMap((ln) => (ln?.items || []).map((i) => i.str.match(/([,.])\d{2}\D*$/)?.[1])).filter(Boolean),
+      );
+      if (marks.size === 1) decimal = [...marks][0];
       // header line: closest line above with >= 3 non-numeric items
       let hdr = null;
       for (let j = curIdx - 1; j >= Math.max(0, curIdx - 3); j--) {
@@ -386,7 +435,9 @@
         const row = { desc, numItems, values: {}, gy: ln.gy };
         if (datesStr) {
           const dm = datesStr.match(DATE_RANGE_RE);
-          row.dates = { from: toISOAny(dm[1]), to: toISOAny(dm[2]), raw: norm(dm[0]) };
+          const range = lineRange(dm, out.header);
+          if (range) row.dates = range;
+          else if (out.header.dateOrder && !out.warnings.includes('line-dates-invalid')) out.warnings.push('line-dates-invalid');
         }
         if (sd.title && key(desc) === key(sd.title)) {
           total = row;
@@ -427,11 +478,15 @@
       };
       for (const r of all) {
         delete r.lastGy;
+        const fields = {};
         for (const o of r.numItems) {
           const role = roleFor(o.x1);
-          if (role && !(role in r.values)) r.values[role] = parseNum(o.str);
-          else r.desc = norm(r.desc + ' ' + o.str);
+          if (role && !(role in r.values)) {
+            fields[role] = o.str;
+            r.values[role] = parseNum(o.str);
+          } else r.desc = norm(r.desc + ' ' + o.str);
         }
+        resolveUnits(r.values, fields, decimal, out.warnings);
         delete r.numItems;
       }
       out.sections.push({
@@ -494,22 +549,21 @@
           if (ln.page !== hdr.page && j > payIdx + 2) break;
           if (ln.gy - lines[j - 1].gy > 30) break;
           const row = { bank: '', accountName: '', accountNumber: '', amount: null, currency: '' };
+          const amountItems = [];
           for (const it of ln.items) {
-            if (isNum(it.str) && /\./.test(it.str)) {
-              row.amount = parseNum(it.str);
-              continue;
-            }
-            if (/^[A-Z]{3}$/.test(it.str)) {
-              row.currency = it.str;
-              continue;
-            }
             const c = cols.slice().sort((a, b) => Math.abs(a.x0 - it.x0) - Math.abs(b.x0 - it.x0))[0];
             if (!c) continue;
-            if (/banque|^bank$/.test(c.k)) row.bank = it.str;
+            if (/banque|\bbank\b/.test(c.k)) row.bank = it.str;
             else if (/nom du compte|account name/.test(c.k)) row.accountName = it.str;
             else if (/compte|account/.test(c.k)) row.accountNumber = it.str;
+            else if (/^[A-Z]{3}$/.test(it.str)) row.currency = it.str;
+            else if (/amount|montant/.test(c.k)) amountItems.push(it);
           }
-          if (row.amount != null || row.bank) out.payments.push(row);
+          // Never accept just the last fragment of a split amount. A missing payment
+          // is still a row to flag when the worker or account column was recognized.
+          const amount = parseNum(textOf(amountItems));
+          if (Number.isFinite(amount)) row.amount = amount;
+          if (amountItems.length || row.bank || row.accountNumber) out.payments.push(row);
         }
       }
     }
@@ -524,7 +578,6 @@
     // A page with its own header (the Name and Company labels) starts a payslip. The exception is a long payslip that
     // prints its header again on the next page: same dates and numbers under the labels (period, pay date, employee
     // and cheque numbers) and no summary table (gross and net pay), which only the first page of a payslip has.
-    const DATE = /^\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4}$|^\d{4}-\d{2}-\d{2}$/;
     const GROSS = ['paie brute', 'gross pay', 'salaire brut'],
       NET = ['paie nette', 'net pay', 'salaire net'];
     const heads = pages.map((pg, n) => {
@@ -537,7 +590,7 @@
         .slice(i, i + 6)
         .filter((ln) => ln.gy - lines[i].gy < 40)
         .flatMap((ln) => ln.items.map((it) => it.str.trim()))
-        .filter((t) => DATE.test(t) || /^\d{4,}$/.test(t));
+        .filter((t) => DATE_RE.test(t) || /^[A-Z]?\d{4,}$/.test(t));
       const summary = lines.some((ln) => ln.items.some((it) => isLabel(it.str, GROSS)) && ln.items.some((it) => isLabel(it.str, NET)));
       return { sig: ids.length ? ids.join('|') : 'page ' + n, summary };
     });
@@ -553,21 +606,27 @@
 
   /* ---------- pdf.js glue ---------- */
   PD.extractPages = async function (pdfjs, data) {
-    const doc = await pdfjs.getDocument({ data, isEvalSupported: false, disableFontFace: true, useSystemFonts: true }).promise;
-    const pages = [];
-    for (let p = 1; p <= doc.numPages; p++) {
-      const page = await doc.getPage(p);
-      const vp = page.getViewport({ scale: 1 });
-      const tc = await page.getTextContent();
-      const items = [];
-      for (const it of tc.items) {
-        if (!it.str || !it.str.trim()) continue;
-        const [a, , , d, e, f] = it.transform;
-        const size = Math.abs(d) || Math.abs(a) || it.height;
-        items.push({ str: it.str, x0: e, x1: e + it.width, y: vp.height - f, h: size });
+    const task = pdfjs.getDocument({ data, isEvalSupported: false, verbosity: 0, disableFontFace: true, useSystemFonts: true });
+    try {
+      const doc = await task.promise;
+      const pages = [];
+      for (let p = 1; p <= doc.numPages; p++) {
+        const page = await doc.getPage(p);
+        const vp = page.getViewport({ scale: 1 });
+        const tc = await page.getTextContent();
+        const items = [];
+        for (const it of tc.items) {
+          if (!it.str || !it.str.trim()) continue;
+          const [a, , , d, e, f] = it.transform;
+          const size = Math.abs(d) || Math.abs(a) || it.height;
+          items.push({ str: it.str, x0: e, x1: e + it.width, y: vp.height - f, h: size });
+        }
+        pages.push({ width: vp.width, height: vp.height, items });
       }
-      pages.push({ width: vp.width, height: vp.height, items });
+      return { doc, pages };
+    } catch (e) {
+      await task.destroy().catch(() => {});
+      throw e;
     }
-    return { doc, pages };
   };
 })(typeof globalThis !== 'undefined' ? globalThis : window);

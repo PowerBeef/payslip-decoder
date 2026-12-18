@@ -51,7 +51,24 @@
     chat: [],
     pendingAsk: null, // assistant questions and answers: kept in memory only, never stored
   };
+  // Stable, session-local references. Never use an amount, account or date as an identity.
+  let nextRecord = 1;
   const rec = () => state.slips[state.cur] || (state.demo ? state.sample : null);
+  const related = (x, r) => x === r || (!!r && PD.Ask.sameWorker(x.A, r.A));
+  const visibleChat = () => state.chat.filter((x) => related(x.record, rec()));
+  const sameDay = (r) => state.slips.some((x) => x !== r && x.A.meta.payDate === r.A.meta.payDate);
+  function recordLabel(r, L) {
+    const date = L.dateSY(r.A.meta.payDate);
+    return sameDay(r) ? `#${r.id} · ${date}` : date;
+  }
+  function identicalPages(r, bytes, pages) {
+    return (
+      r.bytes.length === bytes.length &&
+      r.pages.length === pages.length &&
+      r.pages.every((n, i) => n === pages[i]) &&
+      (r.bytes === bytes || r.bytes.every((v, i) => v === bytes[i]))
+    );
+  }
   /* motion: honour Reduce Motion; on low-memory or data-saver devices keep only light fades and drop blur */
   const mq = (q) => {
     try {
@@ -122,15 +139,13 @@
     install: sv('<rect x="6.5" y="2.8" width="11" height="18.4" rx="2.4"/><path d="M12 7.5v7M9 11.5l3 3 3-3"/>'),
   };
   const TAB_ICON = { pay: I.tPay, ask: I.tAsk, year: I.tYear, guide: I.tGuide };
-  const ST_RANK = { warn: 0, info: 1, okish: 2, ok: 3 };
-  const byStatus = (a, b) => (ST_RANK[a.status] ?? 4) - (ST_RANK[b.status] ?? 4);
-  /* agreement checks are about the worker's own rate and premiums, so they lead; arithmetic rarely fails, so it closes */
+  // Show the highest-priority result first within and across groups.
   const checkGroups = (A) =>
     ['agreement', 'gov', 'math']
-      .map((g) => [g, A.checks.filter((c) => c.group === g).sort(byStatus)])
+      .map((g) => [g, A.checks.filter((c) => c.group === g).sort(PD.compareChecks)])
       .filter(([, r]) => r.length)
-      .sort((a, b) => (a[1].some((c) => c.status === 'warn') ? 0 : 1) - (b[1].some((c) => c.status === 'warn') ? 0 : 1));
-  const stIcon = (st) => (st === 'warn' ? I.warn : st === 'info' ? I.info : I.check);
+      .sort((a, b) => PD.compareChecks(a[1][0], b[1][0]));
+  const stIcon = (st) => (st === 'warn' ? I.warn : st === 'ok' ? I.check : I.info);
   const brandIcon =
     '<svg width="30" height="23" viewBox="0 0 28 22" aria-hidden="true"><rect x="1" y="1" width="26" height="20" rx="3.5" fill="var(--s-net)"/><path d="M1 14.5h26" stroke="var(--sheet)" stroke-width="1.6" stroke-dasharray="2 2"/><path d="M5 6h10M5 9.5h6" stroke="var(--sheet)" stroke-width="1.8" stroke-linecap="round"/></svg>';
 
@@ -139,6 +154,7 @@
   function makeL(lang, ag, year) {
     const loc = lang === 'fr' ? 'fr-CA' : 'en-CA';
     const cur = new Intl.NumberFormat(loc, { style: 'currency', currency: 'CAD' });
+    const rate = new Intl.NumberFormat(loc, { style: 'currency', currency: 'CAD', maximumFractionDigits: 6 });
     const cur0 = new Intl.NumberFormat(loc, { style: 'currency', currency: 'CAD', maximumFractionDigits: 0 });
     const d = (iso) => new Date(iso + 'T12:00:00');
     const er = (t) => (lang === 'fr' ? t.replace(/(^|\s)1 (?=[a-zéû])/, '$11er ') : t); // « 1er février »
@@ -148,7 +164,8 @@
       s: year && year !== new Date().getFullYear() ? yearText(lang, year) : PD.STR[lang],
       money: (v) => (v == null || isNaN(v) ? '—' : cur.format(v)),
       money0: (v) => (v == null || isNaN(v) ? '—' : cur0.format(v)),
-      moneyParts: (v) => cur.formatToParts(v || 0),
+      moneyParts: (v) => cur.formatToParts(v),
+      rate: (v) => (v == null || !Number.isFinite(v) ? '—' : rate.format(v)),
       num: (v, dd = 2) => (v == null || isNaN(v) ? '—' : new Intl.NumberFormat(loc, { maximumFractionDigits: dd }).format(v)),
       pct: (v, dd = 1) =>
         new Intl.NumberFormat(loc, { minimumFractionDigits: dd, maximumFractionDigits: dd }).format(v) + (lang === 'fr' ? ' %' : '%'),
@@ -233,7 +250,10 @@
           ? 'pensionUnion'
           : 'benefitsOther';
   const dk = (k) => (k === 'other' ? 'otherDed' : k);
-  const maskAcct = (s) => String(s || '').replace(/\*{2,}(\d{2,})/, '••$1');
+  const maskAcct = (v) => {
+    const digits = String(v ?? '').replace(/\D/g, '');
+    return digits.length >= 2 ? '••' + digits.slice(-4) : '';
+  };
   const SHORT = { en: { qpp: 'QPP', qpp2: 'QPP2', ei: 'EI', qpip: 'QPIP' }, fr: { qpp: 'RRQ', qpp2: 'RRQ2', ei: 'AE', qpip: 'RQAP' } };
   const taxSort = (a, b) => (PD.TAX_ORDER || []).indexOf(a.kind) - (PD.TAX_ORDER || []).indexOf(b.kind);
 
@@ -312,18 +332,52 @@
       ? `<span class="ni">${esc(main)}</span><span class="cts">${esc(cts)}</span><span class="cur"> ${esc(sym)}</span>`
       : `<span class="cur">${esc(sym)}</span><span class="ni">${esc(main)}</span><span class="cts">${esc(cts)}</span>`;
   }
+  function depositInfo(payments, L) {
+    if (!payments.length) return '';
+    const rows = payments.map((p) => {
+      const account = maskAcct(p.accountNumber || p.accountName);
+      return `<b>${esc(p.bank || L.s.bankFallback)}${account ? ` <span class="pii">${esc(account)}</span>` : ''}</b>`;
+    });
+    if (payments.length === 1 && payments[0].amount != null) return `<div class="dep">${esc(L.s.depositedTo)} ${rows[0]}</div>`;
+    return `<div class="dep">${esc(L.s.paymentCount(payments.length))}
+      <ul class="pay-dest">${rows.map((row, i) => `<li>${row}<span>${esc(L.money(payments[i].amount))}</span></li>`).join('')}</ul></div>`;
+  }
+  function scheduleControls(A, L) {
+    const r = rec(),
+      m = A.meta,
+      s = L.s;
+    if (!r || r.sample || state.printing) return '';
+    const dates = r.datePages
+      ? r.dateChoices
+          .map(
+            (d) =>
+              `<option value="${d.dateOrder}" ${r.dateOrder === d.dateOrder ? 'selected' : ''}>${esc(L.range(d.periodStart, d.periodEnd))} · ${esc(s.payDate)} ${esc(L.date(d.payDate))}</option>`,
+          )
+          .join('')
+      : '';
+    if (!dates && !m.payDate) return `<p class="note">${esc(s.dateUnknown)}</p>`;
+    const current = m.payPeriods || (m.frequencyUncertain ? null : m.Pyear || m.P);
+    const labels = { 52: s.weekly, 53: s.weekly, 26: s.biweekly, 27: s.biweekly, 24: s.semimonthly, 12: s.monthly };
+    const rates = [52, 53, 26, 27, 24, 12]
+      .map((n) => `<option value="${n}" ${m.payPeriods === n ? 'selected' : ''}>${n} · ${esc(labels[n])}</option>`)
+      .join('');
+    return `<details class="pay-options" ${!current || !m.payDate ? 'open' : ''}>
+      <summary>${esc(!m.payDate ? s.chooseDates : !current ? s.confirmSchedule : s.calendar(current))}</summary>
+      ${dates ? `<label>${esc(s.chooseDates)}<select data-act="dates"><option value="">${esc(s.unconfirmed)}</option>${dates}</select></label>` : ''}
+      ${m.payDate ? `<label>${esc(s.report.freq)}<select data-act="frequency"><option value="">${esc(s.autoSchedule)}</option>${rates}</select></label>` : ''}
+      <p>${esc(s.calendarNote)}</p></details>`;
+  }
   function stub(A, L) {
     const s = L.s,
       m = A.meta,
-      S = A.summary,
-      pay = A.payments[0];
-    const freq = { 52: s.weekly, 26: s.biweekly, 24: s.semimonthly, 12: s.monthly }[m.P];
-    const withheld = r2((S.gross || 0) - (S.net || 0));
+      S = A.summary;
+    const freq = !m.payDate || m.frequencyUncertain ? '' : { 52: s.weekly, 26: s.biweekly, 24: s.semimonthly, 12: s.monthly }[m.P];
+    const withheld = S.net == null || S.gross == null ? null : r2(S.gross - S.net);
     return `<section class="stub" aria-labelledby="net-lbl">
       <div class="stub-top">${guilloche(0)}
         <div class="stub-k"><span id="net-lbl">${esc(s.tookHome)}</span><span class="stub-d">${esc(L.dateW(m.payDate))}</span></div>
-        <div class="net">${netHtml(L, S.net)}</div>
-        ${pay ? `<div class="dep">${esc(s.depositedTo)} <b>${esc(pay.bank)} <span class="pii">${esc(maskAcct(pay.accountNumber || pay.accountName))}</span></b></div>` : ''}
+        ${S.net == null ? `<div class="net unreadable">${esc(s.missingNet)}</div>` : `<div class="net">${netHtml(L, S.net)}</div>`}
+        ${depositInfo(A.payments, L)}
       </div>
       <div class="perf" aria-hidden="true"></div>
       <div class="stub-bot">
@@ -333,6 +387,7 @@
           ${m.name ? `<div><dt>${esc(s.employee)}</dt><dd class="pii">${esc(m.name)}</dd></div>` : ''}
           ${m.position ? `<div><dt>${esc(s.position)}</dt><dd>${esc(m.position)}</dd></div>` : ''}
         </dl>
+        ${scheduleControls(A, L)}
       </div>
     </section>`;
   }
@@ -349,21 +404,37 @@
   /* which rules a payslip is held to: those in force on its pay date (on the card, only for an earlier year) */
   function asOf(A, L, onlyPast) {
     const d = A.meta.rulesDate;
-    if (!d || (onlyPast && +d.slice(0, 4) >= new Date().getFullYear())) return '';
+    if (!d || !A.gov || A.province !== 'QC' || (onlyPast && +d.slice(0, 4) >= new Date().getFullYear())) return '';
     return `<p class="asof">${I.tYear}<span>${esc(L.s.rulesAsOf(L.date(d)))}</span></p>`;
+  }
+  // Keep the outcome distinct from urgency. An estimate that differs from
+  // the printed tax warrants a review, not an assertion of a payroll error.
+  function checkLabel(c, L) {
+    const fr = L.lang === 'fr';
+    switch (c.outcome) {
+      case 'unavailable':
+        return fr ? 'Non vérifié' : 'Unavailable';
+      case 'different':
+        return fr ? 'Écart' : 'Difference';
+      case 'estimate':
+        return fr ? 'Estimation conforme' : 'Estimate matches';
+      case 'close':
+        return fr ? 'Approximatif' : 'Approximate';
+      default:
+        return L.s.st[c.status];
+    }
   }
   function checkCard(A, L, id = '') {
     const s = L.s,
-      st = A.checkStats,
-      n = st.ok + st.warn;
-    const ordered = checkGroups(A).flatMap(([, r]) => r);
-    const warns = ordered.filter((c) => c.status === 'warn');
-    const flag = (warns.length ? warns : ordered.filter((c) => c.status === 'info')).slice(0, 2);
-    return `<section class="card chk ${st.warn ? 'has-warn' : ''}"${id ? ` id="${id}"` : ''} aria-labelledby="chk-h">
-      ${ring(st.ok, n, st.warn)}
-      <div class="chk-t"><h2 id="chk-h">${esc(st.warn ? s.checksWarn(st.warn) : s.checksLine(st.ok, n))}</h2><p>${esc(st.warn ? s.checksLine(st.ok, n) : A.agreement ? s.checksSub : s.checksSubNoAg)}</p>
+      st = A.checkStats;
+    const { headline, summary, attention, complete } = PD.checkVerdict(A, L);
+    const flag = attention.slice(0, 2);
+    const heading = id ? id + '-h' : 'chk-h';
+    return `<section class="card chk ${complete ? '' : 'has-warn'}"${id ? ` id="${id}"` : ''} aria-labelledby="${heading}">
+      ${ring(st.ok, st.total, !complete)}
+      <div class="chk-t"><h2 id="${heading}">${esc(headline)}</h2><p>${esc(summary)}</p>
       ${asOf(A, L, true)}
-      ${flag.length ? `<ul class="chk-l">${flag.map((c) => `<li class="${c.status}"><span class="ic" aria-hidden="true">${stIcon(c.status)}</span><span>${esc(val(c.title, L))}<small>${esc(s.st[c.status])}</small></span></li>`).join('')}</ul>` : ''}
+      ${flag.length ? `<ul class="chk-l">${flag.map((c) => `<li class="${c.status}"><span class="ic" aria-hidden="true">${stIcon(c.status)}</span><span>${esc(val(c.title, L))}<small>${esc(checkLabel(c, L))}</small></span></li>`).join('')}</ul>` : ''}
       <button class="link" data-go="checks">${esc(s.seeChecks)}${I.chev}</button></div>
     </section>`;
   }
@@ -371,6 +442,7 @@
     const s = L.s,
       S = A.summary,
       g = S.gross || 1;
+    if (S.net == null) return '';
     const parts = A.split.filter((x) => x.amount > 0);
     const n = squares(parts, g);
     let cells = '',
@@ -400,13 +472,23 @@
         text: s.ins.retro(L.range(retro[0].dates.from, retro[0].dates.to), L.money(sum(retro.map((e) => e.amount)))),
         go: 'pay:c-earnings',
       });
-    const ot = curE.filter((e) => e.cat === 'overtime' && e.amount);
+    const ot = curE.filter((e) => !e.retro && e.cat === 'overtime' && e.amount);
+    const multipliers = [...new Set(ot.map((e) => e.mult))];
     if (ot.length)
       out.push({
         tone: 'neutral',
         icon: I.clock,
         title: s.ins.otT(L.num(sum(ot.map((e) => e.hours)))),
-        text: s.ins.ot(L.money(sum(ot.map((e) => e.amount))), L.num(ot[0].mult || 1.5)),
+        text:
+          multipliers.length === 1 && multipliers[0]
+            ? s.ins.ot(L.money(sum(ot.map((e) => e.amount))), L.num(ot[0].mult))
+            : multipliers
+                .map((mult) => {
+                  const part = ot.filter((e) => e.mult === mult);
+                  const amount = L.money(sum(part.map((e) => e.amount)));
+                  return mult ? `${L.h(sum(part.map((e) => e.hours)))} × ${L.num(mult)} · ${amount}` : amount;
+                })
+                .join(' / '),
         go: 'pay:c-earnings',
       });
     const hol = curE.filter((e) => e.cat === 'holiday' && e.hours);
@@ -425,8 +507,8 @@
         icon: I.trend,
         title: s.ins.higherT(L.num(higher[0].hours)),
         text:
-          PD.agText(A.agreement, L.lang, 'insHigher', { rate: L.money(higher[0].rate), cls: higher[0].hit.cls, lv: higher[0].hit.level }) ||
-          s.ins.higher(L.money(higher[0].rate), higher[0].hit.cls, higher[0].hit.level),
+          PD.agText(A.agreement, L.lang, 'insHigher', { rate: L.rate(higher[0].rate), cls: higher[0].hit.cls, lv: higher[0].hit.level }) ||
+          s.ins.higher(L.rate(higher[0].rate), higher[0].hit.cls, higher[0].hit.level),
         go: 'pay:c-earnings',
       });
     const P = A.projections || {};
@@ -452,11 +534,11 @@
         go: 'pay:c-ded0',
       });
     const main = (A.rateMatches || []).find((r) => r.hit && r.rate === A.mainRate);
-    if (main && A.agreement)
+    if (main && A.agreement && PD.scaleFor(A.agreement, A.meta.periodStart || A.meta.payDate))
       out.push({
         tone: 'neutral',
         icon: I.grid,
-        title: s.ins.rateT(L.money(main.rate), main.hit.cls, main.hit.level),
+        title: s.ins.rateT(L.rate(main.rate), main.hit.cls, main.hit.level),
         text: s.ins.rate(L.date(PD.scaleFor(A.agreement, A.meta.periodStart || A.meta.payDate).from)),
         go: 'guide:agreement',
       });
@@ -578,11 +660,11 @@
       'unpaid',
     ];
     const groups = order.map((c) => [c, cur.filter((e) => e.cat === c)]).filter(([, r]) => r.length);
-    const calcOf = (e) => (e.hours && e.rate ? `${L.h(e.hours)} × ${L.money(e.rate)}` : e.dates ? L.range(e.dates.from, e.dates.to) : '');
+    const calcOf = (e) => (e.hours && e.rate ? `${L.h(e.hours)} × ${L.rate(e.rate)}` : e.dates ? L.range(e.dates.from, e.dates.to) : '');
     const body = groups
       .map(([c, rows]) => {
-        const h = sum(rows.map((e) => e.hours)),
-          a = sum(rows.map((e) => e.amount));
+        const h = sum(rows.filter((e) => !e.retro).map((e) => e.hours)),
+          a = rows.some((e) => e.amount == null && e.hours && e.rate) ? null : sum(rows.map((e) => e.amount));
         const lines = SHIFT.includes(c) ? mergePremiums(rows) : rows;
         // a shift premium at one rate for the week: the header is the total, with the payslip's label, hours × rate and the check
         const one = SHIFT.includes(c) && lines.length === 1 && lines[0].merged ? lines[0] : null;
@@ -606,15 +688,16 @@
       tot = A.hoursPaid;
     const prem = A.checks.find((c) => c.id === 'premHours');
     const premKind = cur.some((e) => e.cat === 'night') ? L.kind('night') : L.kind('evening');
-    const perHour = tot
-      ? `${prem && A.premiumHours ? `<p class="prem ${prem.status}">${prem.status === 'ok' ? I.check : I.info}<span>${esc(s.premOn(premKind, L.num(A.premiumHours), L.num(A.hoursWorked)))}</span></p>` : ''}
-      <div class="minis"><div><span>${esc(s.avgHourly)}</span><b>${esc(L.money(S.gross / tot))}</b><small>${esc(s.avgHourlySub)}</small></div><div><span>${esc(s.takeHomeHourly)}</span><b>${esc(L.money(S.net / tot))}</b><small>${esc(s.takeHomeSub)}</small></div></div>`
-      : '';
+    const perHour =
+      tot && !cur.some((e) => e.retro)
+        ? `${prem && A.premiumHours ? `<p class="prem ${prem.status}">${prem.status === 'ok' ? I.check : I.info}<span>${esc(s.premOn(premKind, L.num(A.premiumHours), L.num(A.hoursWorked)))}</span></p>` : ''}
+      <div class="minis"><div><span>${esc(s.avgHourly)}</span><b>${esc(L.money(S.gross / tot))}</b><small>${esc(s.avgHourlySub)}</small></div><div><span>${esc(s.takeHomeHourly)}</span><b>${esc(L.money(S.net == null ? null : S.net / tot))}</b><small>${esc(s.takeHomeSub)}</small></div></div>`
+        : '';
     return card(
       'c-earnings',
       s.h.earnings,
       `<div class="lis">${body}</div>
-      <div class="tot"><span>${esc(s.grossPay)}</span><span class="th">${tot ? esc(L.h(tot)) : ''}</span><b>${esc(L.money(S.gross))}</b></div>${perHour}${trunc}${pastT}`,
+      <div class="tot"><span>${esc(s.grossPay)}</span><span class="th">${tot ? esc(L.h(tot)) : ''}</span><b>${esc(L.money(S.gross))}</b></div>${A.retroHours ? `<p class="note">${esc(s.priorHours(L.h(A.retroHours), L.money(A.retroAmount)))}</p>` : ''}${perHour}${trunc}${pastT}`,
     );
   }
   function taxesCard(A, L) {
@@ -623,16 +706,13 @@
       .slice()
       .sort(taxSort)
       .map((t) => {
-        const c = A.checks.find((x) => x.id === t.kind);
-        const st = c ? c.status : null;
-        const chips =
-          st === 'ok' || st === 'okish'
-            ? chip(st === 'okish' ? s.st.okish : s.matchesFormula, 'ok', I.check)
-            : st === 'warn' && t.expected != null
-              ? chip(`${s.expected} ${L.money(t.expected)}`, 'warn', I.warn)
-              : '';
+        const c =
+          A.checks.find((x) => x.id === t.kind) || A.checks.find((x) => x.id === 'missing-' + t.kind || x.id === 'skipped-' + t.kind);
+        const label = c && c.outcome === 'verified' ? s.matchesFormula : c && checkLabel(c, L);
+        const expected = c?.outcome === 'different' && t.expected != null ? ` · ${s.expected} ${L.money(t.expected)}` : '';
+        const chips = c ? chip(label + expected, c.status === 'okish' ? 'info' : c.status, stIcon(c.status)) : '';
         const extra = t.annualMax
-          ? `<div class="mx">${meter(t.maxPct * 100, 'm-gov')}<span>${esc(t.maxReached ? s.maxReached : s.ofMax(L.pct(t.maxPct * 100, 0), L.money(t.annualMax)))}</span></div>`
+          ? `<div class="mx">${meter(t.maxPct * 100, 'm-gov')}<span>${esc(t.excess ? s.aboveMax(L.money(t.excess)) : t.maxReached ? s.maxReached : s.ofMax(L.pct(t.maxPct * 100, 0), L.money(t.annualMax)))}</span></div>`
           : '';
         return li({
           name: L.kind(t.kind),
@@ -716,7 +796,7 @@
   function vPay(A, L) {
     const s = L.s,
       N = s.payNav;
-    const side = (A.checkStats.warn ? checkCard(A, L) : '') + timeOffCard(A, L);
+    const side = (A.checkStats.review ? checkCard(A, L) : '') + timeOffCard(A, L);
     const top = `<div class="ov ${side ? '' : 'no-side'}">${stub(A, L)}${side ? `<div class="ov-side">${side}</div>` : ''}${whereCard(A, L)}${insightsBlock(A, L)}</div>`;
     // after the tax detail, whether it all adds up (the full list is its own view)
     const parts = [
@@ -740,17 +820,15 @@
   /* ---------- checks ---------- */
   function vChecks(A, L) {
     const s = L.s,
-      st = A.checkStats,
-      n = st.ok + st.warn;
+      st = A.checkStats;
+    const { headline, summary, complete } = PD.checkVerdict(A, L);
     const groups = checkGroups(A);
-    const head = `<section class="card chk-sum ${st.warn ? 'has-warn' : ''}" aria-labelledby="cs-h">${ring(st.ok, n, st.warn, 104)}
-      <div><h2 id="cs-h">${esc(st.warn ? s.checksWarn(st.warn) : s.checksLine(st.ok, n))}</h2><p>${esc(s.checksIntro)}</p>${asOf(A, L, false)}
+    const head = `<section class="card chk-sum ${complete ? '' : 'has-warn'}" aria-labelledby="cs-h">${ring(st.ok, st.total, !complete, 104)}
+      <div><h2 id="cs-h">${esc(headline)}</h2><p>${esc(summary)}</p>${asOf(A, L, false)}
       <ul class="gstat">${groups
         .map(([g, rows]) => {
-          const ok = rows.filter((c) => c.status === 'ok' || c.status === 'okish').length,
-            cnt = rows.filter((c) => c.status !== 'info').length,
-            w = rows.some((c) => c.status === 'warn');
-          return `<li class="${w ? 'warn' : ''}"><b>${cnt ? `${ok}/${cnt}` : '—'}</b><span>${esc(s.grp[g])}</span></li>`;
+          const ok = rows.filter((c) => c.status === 'ok').length;
+          return `<li class="${ok === rows.length ? '' : 'warn'}"><b>${ok}/${rows.length}</b><span>${esc(s.grp[g])}</span></li>`;
         })
         .join('')}</ul></div></section>`;
     const lists = groups
@@ -758,7 +836,7 @@
         card(
           'k-' + g,
           s.grp[g],
-          `<ul class="checks">${rows.map((c) => `<li class="${c.status}"><span class="ic" aria-hidden="true">${stIcon(c.status)}</span><div><div class="ttl"><b>${esc(val(c.title, L))}</b><span class="st">${esc(s.st[c.status])}</span></div><p>${esc(val(c.detail, L))}</p></div></li>`).join('')}</ul>`,
+          `<ul class="checks">${rows.map((c) => `<li class="${c.status}"><span class="ic" aria-hidden="true">${stIcon(c.status)}</span><div><div class="ttl"><b>${esc(val(c.title, L))}</b><span class="st">${esc(checkLabel(c, L))}</span></div><p>${esc(val(c.detail, L))}</p></div></li>`).join('')}</ul>`,
         ),
       )
       .join('');
@@ -770,34 +848,126 @@
     return head + lists + report;
   }
 
-  /* A report to send whoever shared the app when something looks wrong: which checks passed or failed and which line
-     names the app didn't recognize. Never an amount, a name, a date or an account: numbers are stripped from labels. */
+  // Only fixed application text and counts go to the clipboard. Overtime check IDs can include
+  // the full payslip label, including words, so removing numbers alone would not protect it.
   function reportText(A, L) {
     const s = L.s.report,
-      clean = (t) =>
-        String(t || '')
-          .replace(/\d+(?:[.,]\d+)*/g, (m) => (/^\d{2,3}$/.test(m) ? m : '#'))
-          .replace(/\s+/g, ' ')
-          .trim();
-    const unknown = [
-      ...A.earnings.filter((e) => e.cat === 'other').map((e) => e.desc),
-      ...A.deductions.filter((d) => d.kind === 'other').map((d) => d.desc),
-      ...A.employer.filter((e) => e.kind === 'erOther').map((e) => e.desc),
-      ...A.taxes.filter((t) => t.kind === 'otherTax').map((t) => t.desc),
-    ].map(clean);
-    const checks = A.checks.map((c) => `${c.group}/${c.id.replace(/-[^-]*\d[^-]*$/, '')}: ${c.status}`);
+      labels = L.s.payNav;
+    const counts = [
+      [labels.earnings, A.earnings.filter((x) => x.cat === 'other').length],
+      [labels.ded, A.deductions.filter((x) => x.kind === 'other').length],
+      [labels.employer, A.employer.filter((x) => x.kind === 'erOther').length],
+      [labels.taxes, A.taxes.filter((x) => x.kind === 'otherTax').length],
+    ]
+      .filter(([, n]) => n)
+      .map(([label, n]) => `${label}: ${n}`);
+    const checks = A.checks.map(({ group, id, status }) => {
+      const code = ['taxable-fed', 'taxable-prov'].includes(id) ? id : id.split('-')[0];
+      return `${group}/${code}: ${status}`;
+    });
     return [
       s.title,
       `${s.version}: ${(BUILD.built || '') + ' ' + (BUILD.target || '')}`.trim(),
       `${s.lang}: ${L.lang}`,
-      `${s.year}: ${A.meta.year || '?'}; ${s.freq}: ${A.meta.P}; ${s.agreement}: ${A.agreement ? s.yes : s.no}`,
+      `${s.freq}: ${A.meta.frequencyUncertain || !A.meta.payDate ? '—' : A.meta.Pyear || A.meta.P}`,
+      `${s.agreement}: ${A.agreement ? s.yes : s.no}`,
       '',
       s.checks,
       ...checks,
       '',
       s.unknown,
-      ...(unknown.length ? [...new Set(unknown)] : [s.none]),
+      ...(counts.length ? counts : [s.none]),
     ].join('\n');
+  }
+
+  // Comparisons belong only to the selected payslip. A form is never kept as a file,
+  // attached to the assistant, printed or included in the support report.
+  const taxForms = new WeakMap();
+  // Each picker operation owns one token. Removal or a selection change invalidates that
+  // token even if the user returns to the same record before PDF.js finishes.
+  let readingForms = null;
+  function cancelFormRead() {
+    if (!readingForms) return;
+    clearTimeout(readingForms.timer);
+    const status = $('#toast');
+    if (status.textContent === readingForms.label) status.className = 'toast';
+    readingForms = null;
+  }
+  async function compareForms(files) {
+    const r = rec();
+    if (!files.length || readingForms || !r || r.sample || r.A.meta.year !== 2025) return;
+    const s = makeL(state.lang).s.compareForms;
+    const job = { record: r, analysis: r.A, label: s.reading };
+    readingForms = job;
+    const current = () => readingForms === job && rec() === r && r.A === job.analysis && state.view === 'year';
+    const issue = (key) => {
+      if (current()) showAlert(s.error, s[key]);
+    };
+    const status = $('#toast');
+    clearTimeout(toast.h);
+    status.className = 'toast';
+    job.timer = setTimeout(() => current() && toast(s.reading), 400);
+    try {
+      if (files.length > 2) return issue('duplicate');
+      const forms = {};
+      const pdfjs = await loadPdfjs();
+      for (const file of files) {
+        if (!current()) return;
+        if (!isPdf(file)) return issue('layout');
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        if (!current()) return;
+        const { pages, doc } = await PD.extractPages(pdfjs, bytes);
+        let result;
+        try {
+          if (!current()) return;
+          result = PD.readTaxForm(pages, r.A.meta);
+          if (result.needsConfirmation) {
+            const title = result.type === 't4' ? 'T4' : PD.STR[state.lang].rl1;
+            if (!window.confirm(s.confirmEmployer(title)) || !current()) return;
+            result = PD.readTaxForm(pages, r.A.meta, { confirmedSuffix: true });
+          }
+        } finally {
+          await doc.loadingTask.destroy();
+        }
+        if (result.error) return issue(result.error);
+        if (forms[result.type]) return issue('duplicate');
+        forms[result.type] = result.boxes;
+      }
+      if (!current()) return;
+      taxForms.set(r.A, { ...taxForms.get(r.A), ...forms });
+      refreshForms();
+    } catch {
+      issue('layout');
+    } finally {
+      if (readingForms === job) cancelFormRead();
+    }
+  }
+  function refreshForms() {
+    render();
+    const el = $('#y-slips');
+    if (el) {
+      el.scrollIntoView({ block: 'start' });
+      el.querySelector('[data-act="tax-open"]')?.focus({ preventScroll: true });
+    }
+  }
+  function taxComparison(title, estimates, boxes, L) {
+    const s = L.s.compareForms;
+    const rows = PD.taxRows(estimates, boxes);
+    const count = rows.filter((r) => r.difference != null).length;
+    const cells = rows
+      .map(({ box, kind, estimate, actual, difference, supported }) => {
+        let delta;
+        if (!supported) delta = s.unsupported;
+        else if (estimate == null) delta = s.formOnly;
+        else if (actual == null) delta = s.payslipOnly;
+        else delta = difference === 0 ? s.match : (difference > 0 ? '+' : '') + L.money(difference);
+        return `<tr><th scope="row"><span class="bn">${esc(box)}</span> ${esc(L.s.slipName[kind] || kind)}</th>
+        <td>${esc(L.money(estimate))}</td><td>${esc(L.money(actual))}</td><td>${esc(delta)}</td></tr>`;
+      })
+      .join('');
+    return `<div class="slip compared"><div class="slip-h"><b>${esc(title)}</b><span>${esc(s.read(count))}</span></div>
+      <table aria-label="${esc(title)}"><thead><tr><th class="sr" scope="col">${esc(L.s.box)}</th>${[s.estimate, s.actual, s.diff].map((v) => `<th scope="col">${esc(v)}</th>`).join('')}</tr></thead>
+        <tbody>${cells}</tbody></table></div>`;
   }
 
   /* ---------- year ---------- */
@@ -805,14 +975,22 @@
     const s = L.s,
       S = A.summary,
       g = S.grossYtd || 1;
-    const tiles = `<div class="tiles"><div><span>${esc(s.ytdGross)}</span><b>${esc(L.money(S.grossYtd))}</b></div><div><span>${esc(s.ytdNet)}</span><b>${esc(L.money(S.netYtd))}</b><small>${esc(L.pct((S.netYtd / g) * 100, 0))} ${esc(s.pctOfGross)}</small></div><div><span>${esc(s.ytdWithheld)}</span><b>${esc(L.money(S.grossYtd - S.netYtd))}</b><small>${esc(L.pct(((S.grossYtd - S.netYtd) / g) * 100, 0))} ${esc(s.pctOfGross)}</small></div></div>`;
+    const withheld = S.grossYtd == null || S.netYtd == null ? null : r2(S.grossYtd - S.netYtd);
+    const annualTile = (label, amount, share) =>
+      `<div><span>${esc(label)}</span><b>${esc(L.money(amount))}</b>${
+        share && amount != null && S.grossYtd > 0 ? `<small>${esc(L.pct((amount / g) * 100, 0))} ${esc(s.pctOfGross)}</small>` : ''
+      }</div>`;
+    const tiles = `<div class="tiles">${annualTile(s.ytdGross, S.grossYtd)}${annualTile(s.ytdNet, S.netYtd, true)}${annualTile(s.ytdWithheld, withheld, true)}</div>`;
     const parts = A.splitYtd.filter((x) => x.amount > 0);
-    const split = card(
-      'y-split',
-      s.h.ytdSplit,
-      `<div class="segbar" role="img" aria-label="${esc(parts.map((x) => `${s.split[x.id]} ${L.money(x.amount)}`).join(', '))}">${parts.map((x) => `<span class="c-${x.id}" style="flex:${x.amount}" data-tip="${esc(`<b>${esc(s.split[x.id])}</b><br>${esc(L.money(x.amount))} (${esc(L.pct((x.amount / g) * 100))})`)}"></span>`).join('')}</div>${splitLegend(parts, g, L)}`,
-      { intro: esc(s.ytdIntro(L.date(A.meta.payDate))) },
-    );
+    const split =
+      withheld == null
+        ? ''
+        : card(
+            'y-split',
+            s.h.ytdSplit,
+            `<div class="segbar" role="img" aria-label="${esc(parts.map((x) => `${s.split[x.id]} ${L.money(x.amount)}`).join(', '))}">${parts.map((x) => `<span class="c-${x.id}" style="flex:${x.amount}" data-tip="${esc(`<b>${esc(s.split[x.id])}</b><br>${esc(L.money(x.amount))} (${esc(L.pct((x.amount / g) * 100))})`)}"></span>`).join('')}</div>${splitLegend(parts, g, L)}`,
+            { intro: esc(s.ytdIntro(L.date(A.meta.payDate))) },
+          );
     const mx = A.taxes.filter((t) => t.annualMax).sort(taxSort);
     const P = A.projections || {};
     const maxes = mx.length
@@ -822,13 +1000,15 @@
           `<div class="maxes">${mx
             .map((t) => {
               const p = P[t.kind];
-              const txt = t.maxReached
-                ? s.projHit
-                : p && p.thisYear
-                  ? s.projSoon(L.dateS(p.date), L.money(p.perPay))
-                  : p
-                    ? s.projLater
-                    : '';
+              const txt = t.excess
+                ? s.aboveMax(L.money(t.excess))
+                : t.maxReached
+                  ? s.projHit
+                  : p && p.thisYear
+                    ? s.projSoon(L.dateS(p.date), L.money(p.perPay))
+                    : p
+                      ? s.projLater
+                      : '';
               return `<div class="mxr"><div class="mxr-h"><b>${esc(L.kind(t.kind))}</b><span>${esc(s.paidOfMax(L.money(t.ytd), L.money(t.annualMax)))}</span></div>${meter(t.maxPct * 100, t.maxReached ? 'm-good' : 'm-gov')}${txt ? `<p>${esc(txt)}</p>` : ''}</div>`;
             })
             .join('')}</div>`,
@@ -852,12 +1032,22 @@
       : '';
     const slipBox = (title, sub, rows) =>
       `<div class="slip"><div class="slip-h"><b>${esc(title)}</b><span>${esc(sub)}</span></div><div class="boxes">${rows.map(([b, k, v]) => `<div class="bx"><span class="bn">${esc(b)}</span><span class="bl">${esc(s.slipName[k] || k)}</span><span class="bv">${esc(L.money(v))}</span></div>`).join('')}</div></div>`;
+    const c = s.compareForms,
+      forms = state.printing ? null : taxForms.get(A);
+    const controls =
+      A.meta.year === 2025 && !state.demo && !state.printing
+        ? `<div class="form-tools"><button class="btn soft" data-act="tax-open">${I.upload}<span>${esc(forms ? c.add : c.open)}</span></button>
+        ${forms ? `<button class="link" data-act="tax-remove">${esc(c.remove)}</button>` : ''}</div>
+        <p class="note form-note">${esc(forms ? c.lead : c.help)}</p>`
+        : '';
+    const section = (type, title, sub) =>
+      forms?.[type] ? taxComparison(title, A.slips[type], forms[type], L) : slipBox(title, sub, A.slips[type]);
     const slips =
-      A.slips && (A.slips.t4.length || A.slips.rl1.length)
+      A.slips && (controls || A.slips.t4.length || A.slips.rl1.length)
         ? card(
             'y-slips',
             s.h.slips,
-            `<div class="two in">${slipBox('T4', s.t4Sub, A.slips.t4)}${slipBox(s.rl1, s.rl1Sub, A.slips.rl1)}</div><ul class="tips">${s.slipTips.map((t) => `<li>${esc(t)}</li>`).join('')}</ul>`,
+            `${controls}<div class="two in">${section('t4', 'T4', s.t4Sub)}${section('rl1', s.rl1, s.rl1Sub)}</div><ul class="tips">${s.slipTips.map((t) => `<li>${esc(t)}</li>`).join('')}</ul>`,
             { intro: esc(s.slipsIntro(L.date(A.meta.payDate))) },
           )
         : '';
@@ -875,14 +1065,16 @@
       toff = card('y-off', s.h.timeoff, vac + abs);
     }
     let hist = '';
-    if (state.slips.length > 1) {
-      const max = Math.max(...state.slips.map((x) => x.A.summary.gross || 0)) || 1;
+    const historySlips = state.slips.filter((x) => related(x, rec()));
+    if (historySlips.length > 1) {
+      const crossYear = historySlips.some((x) => x.A.meta.year !== A.meta.year);
+      const max = Math.max(...historySlips.map((x) => x.A.summary.gross || 0)) || 1;
       hist = card(
         'y-hist',
         s.h.history,
-        `<div class="cols" role="img" aria-label="${esc(state.slips.map((x) => `${L.dateS(x.A.meta.payDate)}: ${L.money(x.A.summary.net)}`).join(', '))}">${state.slips.map((x, i) => `<div class="col ${i === state.cur ? 'on' : ''}" data-tip="${esc(`<b>${esc(L.date(x.A.meta.payDate))}</b><br>${esc(s.net)} ${esc(L.money(x.A.summary.net))}<br>${esc(s.gross)} ${esc(L.money(x.A.summary.gross))}`)}"><span class="cv">${esc(L.money0(x.A.summary.net))}</span><span class="cb"><i class="g" style="height:${((x.A.summary.gross || 0) / max) * 100}%"></i><i class="n" style="height:${((x.A.summary.net || 0) / max) * 100}%"></i></span><span class="cdt">${esc(L.dateS(x.A.meta.payDate))}</span></div>`).join('')}</div>
+        `<div class="cols${crossYear ? ' multi-year' : ''}" role="img" aria-label="${esc(historySlips.map((x) => `${recordLabel(x, L)}: ${L.money(x.A.summary.net)}`).join(', '))}">${historySlips.map((x, i) => `<div class="col ${x === rec() ? 'on' : ''}" data-tip="${esc(`<b>${esc(recordLabel(x, L))}</b><br>${esc(s.net)} ${esc(L.money(x.A.summary.net))}<br>${esc(s.gross)} ${esc(L.money(x.A.summary.gross))}`)}"><span class="cv">${esc(L.money0(x.A.summary.net))}</span><span class="cb"><i class="g" style="height:${((x.A.summary.gross || 0) / max) * 100}%"></i><i class="n" style="height:${((x.A.summary.net || 0) / max) * 100}%"></i></span><span class="cdt">${esc(sameDay(x) ? '#' + x.id : L.dateS(x.A.meta.payDate))}${crossYear ? `<br>${esc(x.A.meta.year)}` : ''}</span></div>`).join('')}</div>
         <ul class="hleg"><li><span class="sw c-net"></span>${esc(s.net)}</li><li><span class="sw gr"></span>${esc(s.gross)}</li></ul>`,
-        { intro: esc(s.historyIntro) },
+        { intro: esc(s.historyWorker) },
       );
     }
     const allLines = mergePremiums(A.earnings, true); // a shift premium is one line for the year
@@ -934,8 +1126,8 @@
   function qaHtml(x, L) {
     const a = x.a,
       k = makeL(a.lang).s.ask;
-    const when = state.slips.length > 1 && x.date ? `<small class="q-d">${esc(L.dateS(x.date))}</small>` : '';
-    return `<article class="qa" lang="${a.lang}">
+    const when = state.slips.length > 1 && x.record ? `<small class="q-d">${esc(recordLabel(x.record, L))}</small>` : '';
+    return `<article class="qa" lang="${a.lang}" data-record="${x.record.id ?? 0}">
       <p class="q"><span class="sr">${esc(L.s.ask.you)} : </span><span class="q-t">${esc(x.q)}</span>${when}</p>
       <div class="a">${answerHtml(a)}
         ${a.open ? `<button class="btn primary a-open" data-act="open" data-then="${esc(x.q)}">${I.upload}<span>${esc(k.openSecond)}</span></button>` : ''}
@@ -944,12 +1136,13 @@
       </div></article>`;
   }
   function askLog(L) {
-    if (!state.chat.length) return '';
-    return `<div class="ask-lh"><h2 class="sr">${esc(L.s.ask.title)}</h2><button class="link" data-act="ask-clear">${esc(L.s.ask.clear)}</button></div>${state.chat.map((x) => qaHtml(x, L)).join('')}`;
+    const messages = visibleChat();
+    if (!messages.length) return '';
+    return `<div class="ask-lh"><h2 class="sr">${esc(L.s.ask.title)}</h2><button class="link" data-act="ask-clear">${esc(L.s.ask.clear)}</button></div>${messages.map((x) => qaHtml(x, L)).join('')}`;
   }
   function starters(L) {
     const k = L.s.ask;
-    return state.slips.length > 1 ? [k.starterCompare, ...k.starters.slice(0, 5)] : k.starters;
+    return state.slips.some((r) => r !== rec() && related(r, rec())) ? [k.starterCompare, ...k.starters.slice(0, 5)] : k.starters;
   }
   function vAsk(A, L) {
     const s = L.s,
@@ -958,10 +1151,10 @@
       <div class="ask-hd"><h2 id="ask-h">${esc(k.title)}</h2><p>${esc(k.sub)}</p></div>
       <form class="ask-f" id="ask-f" role="search" autocomplete="off">
         <label class="sr" for="ask-q">${esc(k.placeholder)}</label>
-        <input id="ask-q" name="q" type="text" inputmode="text" enterkeyhint="send" autocapitalize="sentences" autocorrect="on" spellcheck="true" maxlength="240" placeholder="${esc(k.placeholder)}">
+        <input id="ask-q" name="q" type="text" inputmode="text" enterkeyhint="send" autocapitalize="sentences" autocorrect="off" spellcheck="false" autocomplete="off" maxlength="240" placeholder="${esc(k.placeholder)}">
         <button class="ask-go" type="submit" aria-label="${esc(k.send)}">${I.send}</button>
       </form>
-      <div class="qchips ask-st ${state.chat.length ? 'hide' : ''}">${starters(L)
+      <div class="qchips ask-st ${visibleChat().length ? 'hide' : ''}">${starters(L)
         .map((c) => `<button class="qchip" data-ask="${esc(c)}">${esc(c)}</button>`)
         .join('')}</div>
       <p class="ask-pv">${I.lock}<span>${esc(s.privacy)}</span></p>
@@ -978,11 +1171,10 @@
     let a;
     try {
       a = PD.Ask.answer(q, askCtx());
-    } catch (e) {
-      console.error(e);
+    } catch {
       a = { lang: state.lang, paras: [makeL(state.lang).s.ask.unsure], links: [], chips: makeL(state.lang).s.ask.starters.slice(0, 4) };
     }
-    state.chat.unshift({ q, a, date: r.A.meta.payDate });
+    state.chat.unshift({ q, a, record: r });
     if (state.chat.length > 30) state.chat.length = 30;
     if (state.view !== 'ask') {
       go('ask');
@@ -1019,10 +1211,18 @@
     const t = e.target.closest && e.target.closest('[data-ask],[data-act="ask-clear"]');
     if (!t) return;
     if (t.dataset.ask) {
+      const qa = t.closest('.qa');
+      if (qa) {
+        const index = state.slips.findIndex((r) => r.id === Number(qa.dataset.record));
+        if (index >= 0 && state.cur !== index) {
+          state.cur = index;
+          render();
+        }
+      }
       ask(t.dataset.ask);
       return;
     }
-    state.chat = [];
+    state.chat = state.chat.filter((x) => !related(x.record, rec()));
     const log = $('#ask-log');
     if (log) log.innerHTML = '';
     const st = $('.ask-st');
@@ -1186,7 +1386,12 @@
     return card(
       'g-original',
       s.h.original,
-      `<details class="more" id="orig-d"><summary>${I.chev}${esc(s.showOriginal)}</summary><div class="pages" id="orig-pages"></div></details>`,
+      `<details class="more" id="orig-d"><summary>${I.chev}${esc(s.showOriginal)}</summary>
+        <div class="original-confirm"${state.priv ? '' : ' hidden'}>
+          <p class="lead" id="orig-warning">${esc(s.originalWarning)}</p>
+          <button class="btn" data-act="reveal-original" aria-describedby="orig-warning">${esc(s.revealOriginal)}</button>
+        </div>
+        <div class="pages" id="orig-pages"></div></details>`,
       { intro: esc(s.originalNote) },
     );
   }
@@ -1239,27 +1444,27 @@
   function actionsHtml(L, withLang) {
     const s = L.s,
       out = [];
-    // inside the ••• menu the actions are menu items; in the desktop rail they are plain buttons (the toggle says it's pressed)
-    const role = (r) => (withLang ? ` role="${r}"` : '');
+    // Both layouts use ordinary buttons. The compact disclosure also contains a language group.
     if (withLang)
       out.push(
         `<div class="act lang-row"><span>${esc(s.lang)}</span><div class="seg" role="group" aria-label="${esc(s.lang)}"><button data-lang="fr" aria-pressed="${state.lang === 'fr'}" lang="fr">FR</button><button data-lang="en" aria-pressed="${state.lang === 'en'}" lang="en">EN</button></div></div>`,
       );
     if (PD.Install && PD.Install.canOffer())
-      out.push(`<button class="act" data-act="install"${role('menuitem')}>${I.install}<span>${esc(s.install.menu)}</span></button>`);
-    if (BUILD.share) out.push(`<button class="act" data-act="share"${role('menuitem')}>${I.qr}<span>${esc(s.share.menu)}</span></button>`);
+      out.push(`<button class="act" data-act="install">${I.install}<span>${esc(s.install.menu)}</span></button>`);
+    if (BUILD.share) out.push(`<button class="act" data-act="share">${I.qr}<span>${esc(s.share.menu)}</span></button>`);
     out.push(
-      `<button class="act" data-act="priv"${role('menuitemcheckbox')} ${withLang ? 'aria-checked' : 'aria-pressed'}="${state.priv}">${I.eye}<span>${esc(s.hidePii)}</span><span class="tg" aria-hidden="true"></span></button>`,
+      `<button class="act" data-act="priv" aria-pressed="${state.priv}">${I.eye}<span>${esc(s.hidePii)}</span><span class="tg" aria-hidden="true"></span></button>`,
     );
-    out.push(`<button class="act" data-act="csv"${role('menuitem')}>${I.csv}<span>${esc(s.exportCsv)}</span></button>`);
-    out.push(`<button class="act" data-act="print"${role('menuitem')}>${I.print}<span>${esc(s.print)}</span></button>`);
+    out.push(`<button class="act" data-act="csv">${I.csv}<span>${esc(s.exportCsv)}</span></button>`);
+    out.push(`<button class="act" data-act="print">${I.print}<span>${esc(s.print)}</span></button>`);
+    if (state.slips.length) out.push(`<button class="act" data-act="end-session">${I.x}<span>${esc(s.endSession)}</span></button>`);
     return out.join('');
   }
   function renderBar(L, r) {
     const s = L.s;
     const picker =
       state.slips.length > 1
-        ? `<label class="picker"><span class="sr">${esc(s.slipSelect)}</span><select data-act="slip">${state.slips.map((x, i) => `<option value="${i}" ${i === state.cur ? 'selected' : ''}>${esc(L.dateSY(x.A.meta.payDate))}</option>`).join('')}</select>${I.chev}</label>`
+        ? `<label class="picker"><span class="sr">${esc(s.slipSelect)}</span><select data-act="slip">${state.slips.map((x, i) => `<option value="${i}" ${i === state.cur ? 'selected' : ''}>${esc(recordLabel(x, L))}</option>`).join('')}</select>${I.chev}</label>`
         : state.slips.length
           ? `<span class="slipd">${esc(L.dateSY(state.slips[0].A.meta.payDate))}</span>`
           : state.demo
@@ -1271,14 +1476,14 @@
       <div class="bar-tools">
         ${r ? `<button class="btn primary" data-act="open">${I.upload}<span class="l-l">${esc(state.slips.length ? s.addMore : s.open)}</span><span class="l-s">${esc(s.openShort)}</span></button>` : ''}
         <div class="seg" role="group" aria-label="${esc(s.lang)}"><button data-lang="fr" aria-pressed="${state.lang === 'fr'}" lang="fr">FR</button><button data-lang="en" aria-pressed="${state.lang === 'en'}" lang="en">EN</button></div>
-        <div class="menu-w"><button class="iconbtn" data-act="menu" aria-haspopup="true" aria-expanded="false" aria-label="${esc(s.more)}">${I.dots}</button><div class="menu" id="menu" role="menu" hidden>${actionsHtml(L, true)}</div></div>
+        <div class="menu-w"><button class="iconbtn" data-act="menu" aria-controls="menu" aria-expanded="false" aria-label="${esc(s.more)}">${I.dots}</button><div class="menu" id="menu" role="group" aria-label="${esc(s.more)}" hidden>${actionsHtml(L, true)}</div></div>
       </div></div>`;
   }
   /* The tab bar is built once per language/payslip and kept, so its indicator can glide between tabs. */
   function renderTabs(L, A) {
     const s = L.s;
     const host = $('#tabs');
-    const sig = [state.lang, !!(PD.Install && PD.Install.canOffer())].join('|');
+    const sig = [state.lang, !!state.slips.length, !!(PD.Install && PD.Install.canOffer())].join('|');
     if (host.dataset.sig !== sig) {
       host.dataset.sig = sig;
       host.classList.remove('ind-ready');
@@ -1514,6 +1719,7 @@
   const PRINT_VIEWS = ['pay', 'checks', 'year'];
   function render() {
     const r = rec();
+    if (readingForms && (r !== readingForms.record || readingForms.analysis !== r?.A || state.view !== 'year')) cancelFormRead();
     const L = makeL(state.lang, r && r.A.agreement, r && r.A.meta.year);
     document.documentElement.lang = state.lang;
     document.title = L.s.docTitle;
@@ -1801,6 +2007,10 @@
   }
   window.addEventListener('hashchange', () => {
     if (location.hash === '#demo') {
+      if (state.slips.length) {
+        history.replaceState(null, '', '#' + state.view);
+        return;
+      }
       state.demo = true;
       state.view = 'pay';
       state.anim = 'full';
@@ -1863,12 +2073,20 @@
     setFocusCat(li ? li.dataset.cat : null);
   });
 
-  function closeMenu() {
+  function closeMenu(restoreFocus = false) {
     const m = $('#menu'),
       b = $('[data-act="menu"]');
-    if (m) m.hidden = true;
-    if (b) b.setAttribute('aria-expanded', 'false');
+    if (!m || m.hidden) return;
+    const restore = restoreFocus || m.contains(document.activeElement);
+    m.hidden = true;
+    if (b) {
+      b.setAttribute('aria-expanded', 'false');
+      if (restore) b.focus({ preventScroll: true });
+    }
   }
+  document.addEventListener('focusin', (e) => {
+    if (!e.target.closest('.menu-w')) closeMenu();
+  });
   document.addEventListener('click', (e) => {
     const t = e.target.closest && e.target.closest('[data-go],[data-act],[data-lang],[data-scroll],a.tab');
     if (!t) {
@@ -1881,6 +2099,11 @@
       return;
     }
     if (t.dataset.go) {
+      const qa = t.closest('.qa');
+      if (qa) {
+        const index = state.slips.findIndex((r) => r.id === Number(qa.dataset.record));
+        if (index >= 0) state.cur = index;
+      }
       go(t.dataset.go);
       return;
     }
@@ -1890,10 +2113,12 @@
       return;
     }
     if (t.dataset.lang) {
+      const fromMenu = !!t.closest('#menu');
       state.lang = t.dataset.lang;
       store.set('pd-lang', state.lang);
       render();
       if (!$('#psheet').hidden) $('#psheet').innerHTML = sheetHtml();
+      else if (fromMenu) $('[data-act="menu"]').focus({ preventScroll: true });
       return;
     }
     const a = t.dataset.act;
@@ -1918,15 +2143,38 @@
       m.hidden = !open;
       t.setAttribute('aria-expanded', String(open));
       if (open) {
-        const f = m.querySelector('button');
-        if (f) f.focus();
+        m.scrollTop = 0;
+        const f = $$('button', m).find((el) => el.getClientRects().length);
+        if (f) f.focus({ preventScroll: true });
       }
     } else if (a === 'priv') {
       state.priv = !state.priv;
       document.body.classList.toggle('private', state.priv);
-      $$('[data-act="priv"]').forEach((b) =>
-        b.setAttribute(b.getAttribute('role') === 'menuitemcheckbox' ? 'aria-checked' : 'aria-pressed', String(state.priv)),
-      );
+      $$('[data-act="priv"]').forEach((b) => b.setAttribute('aria-pressed', String(state.priv)));
+      const od = $('#orig-d');
+      if (od) {
+        od.open = false;
+        resetOriginal(od);
+      }
+    } else if (a === 'reveal-original') {
+      const od = t.closest('#orig-d');
+      if (od && od.open && state.priv) {
+        t.hidden = true;
+        od.querySelector('summary').focus({ preventScroll: true });
+        renderOriginal(true);
+      }
+    } else if (a === 'tax-open') {
+      if (!readingForms) $('#tax-files').click();
+    } else if (a === 'tax-remove') {
+      cancelFormRead();
+      if (rec()) taxForms.delete(rec().A);
+      refreshForms();
+      toast(PD.STR[state.lang].compareForms.removed);
+    } else if (a === 'end-session') {
+      cancelFormRead();
+      // Drop all in-memory state, including PDF reader workers, the agreement and the chat.
+      closeMenu();
+      location.reload();
     } else if (a === 'csv') {
       closeMenu();
       exportCsv();
@@ -1957,6 +2205,32 @@
     }
   });
   document.addEventListener('change', (e) => {
+    if (e.target.matches('[data-act="frequency"],[data-act="dates"]')) {
+      const r = rec();
+      if (!r || r.sample) return;
+      const action = e.target.dataset.act;
+      if (action === 'dates') {
+        if (!r.datePages) return;
+        r.dateOrder = e.target.value || undefined;
+        r.parsed = PD.parsePayslip(r.datePages, { dateOrder: r.dateOrder });
+        r.payPeriods = null;
+      } else r.payPeriods = Number(e.target.value) || null;
+      const previous = r.A;
+      r.A = PD.analyze(r.parsed, { payPeriods: r.payPeriods });
+      if (previous.meta.year === r.A.meta.year && taxForms.has(previous)) taxForms.set(r.A, taxForms.get(previous));
+      taxForms.delete(previous);
+      sortRecords(r);
+      // Answers for this worker may reference the old date, amounts or comparison order.
+      state.chat = state.chat.filter((x) => !related(x.record, r));
+      render();
+      const control = $(`[data-act="${action}"]`);
+      if (control) {
+        control.closest('details').open = true;
+        control.focus({ preventScroll: true });
+      }
+      toast(makeL(state.lang).s.recalculated);
+      return;
+    }
     if (e.target.matches('[data-act="slip"]')) {
       state.cur = +e.target.value;
       render();
@@ -1965,7 +2239,7 @@
   });
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
-      closeMenu();
+      closeMenu(true);
       hideTip();
       closeHelp();
       closeAlert();
@@ -2015,7 +2289,9 @@
     const od = $('#orig-d');
     if (od)
       od.addEventListener('toggle', () => {
-        if (od.open) renderOriginal();
+        if (!od.isConnected) return;
+        if (!od.open) resetOriginal(od);
+        else if (!state.priv) renderOriginal();
       });
   }
 
@@ -2032,15 +2308,28 @@
     );
   }
 
-  async function renderOriginal() {
+  function resetOriginal(od) {
+    // A late render must never put a previously revealed page back on screen.
+    const box = od.querySelector('#orig-pages');
+    box.replaceWith(box.cloneNode(false));
+    delete od.querySelector('#orig-pages').dataset.done;
+    od.querySelector('.original-confirm').hidden = !state.priv;
+    od.querySelector('[data-act="reveal-original"]').hidden = false;
+  }
+  async function renderOriginal(confirmed = false) {
     const box = $('#orig-pages');
-    if (!box || box.dataset.done) return;
+    if (!box || box.dataset.done || (state.priv && !confirmed)) return;
     box.dataset.done = '1';
+    const current = rec();
+    let task;
     try {
       const pdfjs = await loadPdfjs();
-      const doc = await pdfjs.getDocument({ data: rec().bytes.slice(), isEvalSupported: false, useSystemFonts: true }).promise;
-      for (const p of (rec().pages || Array.from({ length: doc.numPages }, (_, i) => i)).map((n) => n + 1)) {
+      if (!box.isConnected) return;
+      task = pdfjs.getDocument({ data: current.bytes.slice(), isEvalSupported: false, verbosity: 0, useSystemFonts: true });
+      const doc = await task.promise;
+      for (const p of (current.pages || Array.from({ length: doc.numPages }, (_, i) => i)).map((n) => n + 1)) {
         const page = await doc.getPage(p);
+        if (!box.isConnected) return;
         const w = Math.min(box.clientWidth || 600, 900);
         const vp0 = page.getViewport({ scale: 1 });
         const vp = page.getViewport({ scale: (w / vp0.width) * Math.min(2, window.devicePixelRatio || 1) });
@@ -2052,7 +2341,9 @@
         await page.render({ canvasContext: c.getContext('2d'), viewport: vp, canvas: c }).promise;
       }
     } catch (e) {
-      box.textContent = String((e && e.message) || e);
+      box.textContent = PD.STR[state.lang].loadFail;
+    } finally {
+      if (task) await task.destroy().catch(() => {});
     }
   }
 
@@ -2068,7 +2359,7 @@
     };
     const rows = [['section', 'workday_line', 'plain_name', 'hours', 'rate', 'amount', 'ytd_hours', 'ytd_amount']];
     A.earnings.forEach((e) => rows.push(['earnings', e.desc, earningName(e, L), e.hours, e.rate, e.amount, e.ytdHours, e.ytd]));
-    A.taxes.forEach((t) => rows.push(['taxes', t.desc, L.kind(t.kind), '', '', t.amount, '', t.ytd]));
+    (A.taxRows || A.taxes).forEach((t) => rows.push(['taxes', t.desc, L.kind(t.kind), '', '', t.amount, '', t.ytd]));
     A.deductions.forEach((d) => rows.push(['deductions', d.desc, L.kind(dk(d.kind)), '', '', d.amount, '', d.ytd]));
     A.employer.forEach((e) => rows.push(['employer', e.desc, L.kind(e.kind), '', '', e.amount, '', e.ytd]));
     Object.values(A.taxableWages).forEach((t) => rows.push(['taxable_wages', t.desc, '', '', '', t.cur, '', t.ytd]));
@@ -2157,6 +2448,10 @@
   // what kind of file it is, so the message says what to do: a photo or screenshot, another kind of file, or a PDF
   const isPdf = (f) => /pdf$/i.test(f.type) || /\.pdf$/i.test(f.name);
   const isPicture = (f) => /^image\//i.test(f.type) || /\.(png|jpe?g|heic|heif|webp|gif|bmp|tiff?)$/i.test(f.name);
+  function sortRecords(selected) {
+    state.slips.sort((a, b) => String(a.A.meta.payDate || '').localeCompare(String(b.A.meta.payDate || '')) || a.id - b.id);
+    state.cur = selected ? state.slips.indexOf(selected) : state.slips.length - 1;
+  }
   async function handleFiles(files) {
     const all = Array.from(files);
     const pdfs = all.filter(isPdf);
@@ -2174,18 +2469,20 @@
     try {
       pdfjs = await loadPdfjs();
     } catch (e) {
-      console.error(e);
       state.loading = false;
       return setErr(L0.s.alert.loadT, e && e.message === 'net' ? L0.s.loadFailNet : L0.s.loadFail);
     }
-    let added = 0;
+    const opened = [];
+    let duplicates = 0;
     for (const f of pdfs) {
       let kind = 'notPayslip';
       try {
         const buf = new Uint8Array(await f.arrayBuffer());
         let pages;
         try {
-          ({ pages } = await PD.extractPages(pdfjs, buf.slice()));
+          const data = await PD.extractPages(pdfjs, buf.slice());
+          pages = data.pages;
+          await data.doc.loadingTask.destroy();
         } catch (e) {
           if (e && e.name === 'PasswordException') kind = 'locked';
           throw e;
@@ -2198,27 +2495,39 @@
         let ok = 0;
         // one file can hold several payslips: each is opened on its own, with its own pages
         for (const nums of PD.splitPayslips(pages)) {
-          const parsed = PD.parsePayslip(nums.map((n) => pages[n]));
+          // Distinct documents and revisions always remain available. Only an identical file and page set is reused.
+          const duplicate = state.slips.find((r) => identicalPages(r, buf, nums));
+          if (duplicate) {
+            duplicates++;
+            ok++;
+            continue;
+          }
+          const selected = nums.map((n) => pages[n]);
+          const parsed = PD.parsePayslip(selected);
           await PD.unlockFor(parsed.header);
           const A = PD.analyze(parsed);
           if (!A.earnings.length || A.summary.gross == null) continue;
-          const recd = { name: f.name, bytes: buf, pages: nums, parsed, A };
-          const dup = state.slips.findIndex((x) => x.A.meta.payDate === A.meta.payDate && x.A.summary.net === A.summary.net);
-          if (dup >= 0) state.slips[dup] = recd;
-          else state.slips.push(recd);
+          const record = { id: nextRecord++, name: f.name, bytes: buf, pages: nums, parsed, A };
+          if (parsed.header.dateChoices?.length > 1) {
+            record.datePages = selected;
+            record.dateChoices = parsed.header.dateChoices;
+          }
+          state.slips.push(record);
+          opened.push(record);
           ok++;
         }
         if (!ok) throw new Error('not-payslip');
-        added += ok;
-      } catch (e) {
-        console.warn(f.name, e && e.message);
+      } catch {
         errors.push({ name: f.name, kind });
       }
     }
     state.loading = false;
-    if (!added) return setErrs(errors);
-    state.slips.sort((a, b) => String(a.A.meta.payDate).localeCompare(String(b.A.meta.payDate)));
-    state.cur = state.slips.length - 1;
+    if (!opened.length) {
+      state.pendingAsk = null;
+      if (errors.length) return setErrs(errors);
+      return toast(L0.s.alreadyOpen(duplicates));
+    }
+    sortRecords(opened.find((r) => !r.A.meta.payDate) || (opened.length === 1 && !state.pendingAsk ? opened[0] : null));
     if (state.view === 'guide') state.view = 'pay';
     if (location.hash.slice(1) !== state.view) {
       try {
@@ -2236,7 +2545,7 @@
     state.pendingAsk = null;
     if (pend && state.slips.length > 1 && state.view === 'ask') ask(pend);
     if (errors.length) alertFor(errors);
-    else toast(L0.s.opened(added));
+    else toast([L0.s.opened(opened.length), duplicates ? L0.s.alreadyOpen(duplicates) : ''].filter(Boolean).join(' · '));
   }
   /* one popup for the files that couldn't be opened: what each kind of problem is and what to do about it */
   function alertFor(errors) {
@@ -2363,9 +2672,14 @@
     try {
       const P = PD.SAMPLE;
       state.sample = { name: 'example', bytes: null, parsed: P, A: PD.analyze(P), sample: true };
-    } catch (e) {
-      console.error(e);
+    } catch {
+      state.sample = null;
     }
+    $('#tax-files').addEventListener('change', (e) => {
+      const files = Array.from(e.target.files);
+      e.target.value = '';
+      compareForms(files);
+    });
     $('#file').addEventListener('change', (e) => {
       handleFiles(e.target.files);
       e.target.value = '';

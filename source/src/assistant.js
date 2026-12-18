@@ -160,7 +160,7 @@
     ['night', ['prime de nuit', 'nuit', 'night', '3e quart', 'troisieme quart', 'night premium', 'night shift', 'nights']],
     [
       'overtime',
-      ['temps supplementaire', 'temps supp', 'overtime', 'temps et demi', 'temps double', 'double time', 'time and a half', 'supp'],
+      ['temps supplementaire', 'temps supp', 'overtime', 'ot', 'temps et demi', 'temps double', 'double time', 'time and a half', 'supp'],
     ],
     ['regular', ['heures regulieres', 'heures reg', 'regular hours', 'temps regulier', 'regulieres', 'regular']],
     ['holiday', ['ferie', 'feries', 'conge ferie', 'jour ferie', 'statutory holiday', 'stat holiday', 'holiday pay', 'stat']],
@@ -172,7 +172,7 @@
     ['award', ['prix de service', 'prix pour annees de service', 'long service', 'years of service']],
     ['vacationBank', ['banque de vacances payee', 'banque de vacances', 'vacation bank']],
     // terms
-    ['t:t4', ['t4']],
+    ['t:t4', ['t4', 't 4']],
     ['t:rl1', ['releve 1', 'rl 1', 'rl1', 'releve']],
     ['t:td1', ['td1', 'tp 1015', 'tp1015', 'montant total de la demande', 'claim amount']],
     ['t:gross', ['brut', 'brute', 'gross']],
@@ -256,13 +256,20 @@
       line: out.find((x) => !x.startsWith('t:')) || null,
       term: out.find((x) => x.startsWith('t:')) || null,
       // "box 17A", "case B.A", "case B-2" arrive as "17a", "b a", "b 2": kept without spaces
-      box: (n(/ (?:case|box|code|boite) ([0-9]{1,3}(?: ?[a-z])?|[a-z](?: [a-z0-9])?) /) || '').replace(/ /g, '') || null,
+      box:
+        (
+          n(/ (?:case|box|code|boite) ([0-9]{1,3}(?: ?[a-z])?|[a-z](?: ?[a-z0-9])?) /) ||
+          n(/ (?:case|box|boite) ([a-z0-9]+) /) ||
+          n(/ (?:t ?4|rl ?1|releve 1) ([0-9]{1,3}[a-z]?|[a-z]|b ?[ab]) $/) ||
+          ''
+        ).replace(/ /g, '') || null,
       cls: n(/ (?:classe|class) ([0-9]{1,2}) /),
       level: n(/ (?:niveau|level|echelon) ([abc]) /),
       years: n(/ ([0-9]{1,2}) (?:ans|an|years|year|yrs) /),
       code: /\( ?[0-9]{2} ?, ?[0-9]+ ?\)/.test(text) || / [0-9]{2} [0-9]{3} /.test(q),
       // double time is overtime at twice the rate: asked about on its own, it gets only those lines
       dbl: / (temps double|double time|time double|taux double|temps x ?2|payees? double|paye double|heures doubles?) /.test(q),
+      half: / (temps et demi|time and a half) /.test(q),
     };
   }
   // Québec's paid holidays by their usual names (public names, not agreement data), most specific first:
@@ -341,18 +348,38 @@
     if (GREET.test(nq)) return { intent: 'greeting', conf: 1, ents };
     if (THANKS.test(nq) || (THANKS_START.test(nq) && nq.split(' ').length <= 5 && !ASKS.test(nq.replace(THANKS_START, ''))))
       return { intent: 'thanks', conf: 1, ents };
+    // “Lower” asks about a change. “Why is my pay so low?” still asks for the breakdown of one pay.
+    if (
+      /^(why (is|was|has|did) )?my (net |gross )?(pay|paycheque|paycheck) (lower|higher|decreased?|increased?)( this (week|time|month))?$/.test(
+        nq,
+      ) ||
+      /^(pourquoi )?ma pa[yi]e (a (baisse|diminue|augmente)|est plus (basse|haute))$/.test(nq) ||
+      (ents.line && /^(compare|comparez) (my|ma|mes|mon) /.test(nq))
+    )
+      return { intent: 'compare', conf: 1, ents };
     const c = classify(text);
     let intent = c.intent;
     const hol = holidayIn(text, ag);
-    if (ents.box && /\b(t4|rl1|rl 1|releve|case|box)\b/.test(nq)) intent = 'slips';
-    else if (
-      (ents.code && ['explain', 'line_amount', 'other', 'hours'].includes(intent)) ||
-      (intent === 'explain' && ents.term === 't:codes')
+    if (ents.box && /\b(t4|t 4|rl1|rl 1|releve|case|box|boite)\b/.test(nq)) return { intent: 'slips', conf: 1, ents };
+    // A named year-to-date amount can otherwise be classified as a rule or this week's hours.
+    const cumulative = /\b(ytd|year to date|since january|cumul annuel|depuis janvier|depuis le debut de l annee)\b/.test(nq);
+    const yearlyAmount =
+      /\b(this year|cette annee|in 20\d\d|en 20\d\d)\b/.test(nq) &&
+      /\b(earned|made|worked|paid|gagne|paye|travaille|retenu|how much|how many|combien)\b/.test(nq);
+    if (
+      (ents.line || /\b(impots?|tax|taxes)\b/.test(nq)) &&
+      (cumulative || yearlyAmount) &&
+      !/\b(left|remaining|reste|restant|solde|maximum|limit|when|quand|admissible|entitled|balance|bank|banque|compare|comparez)\b/.test(
+        nq,
+      ) &&
+      !['maximums', 'holidays', 'sick_left', 'sick_rule', 'vacation_left', 'bank_left', 'compare', 'slips'].includes(intent)
     )
+      return { intent: 'ytd', conf: 1, ents };
+    if ((ents.code && ['explain', 'line_amount', 'other', 'hours'].includes(intent)) || (intent === 'explain' && ents.term === 't:codes'))
       intent = 'codes';
     else if (hol >= 0 && ['other', 'agreement', 'explain', 'deposit'].includes(intent)) intent = 'holidays';
     // an amount asked about a tax slip is a slips question ("what's a T4" stays a definition)
-    else if (/\b(t4|rl1|rl 1|releve 1|releve)\b/.test(nq) && ['line_amount', 'ytd', 'gross', 'net', 'taxes_total'].includes(intent))
+    else if (/\b(t4|t 4|rl1|rl 1|releve 1|releve)\b/.test(nq) && ['line_amount', 'ytd', 'gross', 'net', 'taxes_total'].includes(intent))
       intent = 'slips';
     // a type that needs a line or term, with none named: take the model's next best guess that doesn't
     const NEEDS = ['line_amount', 'explain'];
@@ -384,9 +411,16 @@
   const sum = (a) => a.reduce((x, y) => x + (y || 0), 0);
   const r2 = (v) => Math.round((v + Number.EPSILON) * 100) / 100;
   const TAXK = ['fedTax', 'qcTax', 'provTax', 'qpp', 'qpp2', 'cpp', 'cpp2', 'ei', 'qpip', 'otherTax'];
-  function lines(A, id) {
+  // The selected payslip is one snapshot. A line may have a cumulative amount and no current payment.
+  const total = (rows, field) => (rows.length && rows.every((x) => Number.isFinite(x[field])) ? r2(sum(rows.map((x) => x[field]))) : null);
+  const overtimeMatches = (e, x) => (e.dbl ? x.mult === 2 : e.half ? x.mult === 1.5 : true);
+  const lineName = (id, e, L) => {
+    if (id === 'overtime' && e.dbl) return L.s.ask.doubleName;
+    if (id === 'overtime' && e.half) return L.lang === 'fr' ? 'Temps et demi' : 'Time and a half';
+    return L.kind(id);
+  };
+  function lines(A, id, yearly = false) {
     if (!id) return [];
-    const cur = A.earnings.filter((e) => e.current);
     if (
       [
         'regular',
@@ -406,7 +440,11 @@
         'unpaid',
       ].includes(id)
     ) {
-      const rows = id === 'retro' ? cur.filter((e) => e.retro) : cur.filter((e) => e.cat === id);
+      const rows = A.earnings.filter((e) => {
+        if (!yearly && !e.current) return false;
+        if (id === 'retro') return e.retro || e.cat === 'retro';
+        return e.cat === id && (yearly || !e.retro);
+      });
       return rows.map((e) => ({
         type: 'earning',
         kind: id,
@@ -484,41 +522,79 @@
     const intent = d.conf < 0.35 && !['greeting', 'thanks'].includes(d.intent) ? 'unsure' : d.intent;
     out.intent = intent;
     const e = d.ents;
-    const lineText = (id, only) => {
-      const ls = lines(A, id).filter(only || (() => true));
+    const fr = lang === 'fr';
+    const unavailable = fr ? 'montant indisponible' : 'amount unavailable';
+    const money = (v) => (Number.isFinite(v) ? L.money(v) : unavailable);
+    const scoped = (id, yearly) => lines(A, id, yearly).filter((l) => id !== 'overtime' || overtimeMatches(e, l));
+    const labelFor = (id) => lineName(id, e, L);
+    const lineText = (id, allOvertime = false) => {
+      const entries = (yearly) => (allOvertime ? lines(A, id, yearly) : scoped(id, yearly));
+      const ls = entries(false);
       if (!ls.length) return null;
-      const amt = r2(sum(ls.map((l) => l.amount))),
-        ytd = r2(sum(ls.map((l) => l.ytd)));
+      const amt = total(ls, 'amount'),
+        ytd = total(entries(true), 'ytd');
       const l0 = ls[0];
       if (l0.type === 'earning') {
-        const h = sum(ls.map((l) => l.hours));
+        const h = total(ls, 'hours');
         // one rate when every line has the same one (a shift premium split by department is still one rate)
         const rates = [...new Set(ls.filter((l) => l.amount).map((l) => l.rate))];
         return k.earnLine(
-          only ? k.doubleName : L.kind(id),
-          L.money(amt),
+          allOvertime ? L.kind(id) : labelFor(id),
+          money(amt),
           h ? L.h(h) : '',
           rates.length === 1 && rates[0] ? L.money(rates[0]) : '',
-          L.money(ytd),
+          money(ytd),
         );
       }
       if (l0.type === 'tax')
         return k.taxLine(
           L.kind(id),
-          L.money(amt),
+          money(amt),
           l0.pct != null ? L.pct(l0.pct * 100) : '',
-          L.money(ytd),
-          l0.max ? L.money(l0.max) : '',
+          money(ytd),
+          l0.max && A.province === 'QC' && ytd != null ? L.money(l0.max) : '',
           !!l0.reached,
         );
-      return k.dedLine(L.kind(id), L.money(amt), L.money(ytd));
+      return k.dedLine(L.kind(id), money(amt), money(ytd));
     };
     const shiftRate = (id) => (ag && ag.shiftPremium && ag.shiftPremium[id] ? k.shiftRate(L.kind(id), L.money(ag.shiftPremium[id])) : '');
+    const missingNet = fr
+      ? 'La paie nette est illisible sur ce talon. Vérifiez le montant dans le PDF original.'
+      : 'Net pay could not be read. Check the amount in the original PDF.';
+    const noteAdjustment = () => {
+      const prior = A.earnings.filter((x) => x.current && x.retro);
+      if (!prior.length) return false;
+      const amount = money(total(prior, 'amount'));
+      const hours = A.retroHours ? ' (' + L.h(A.retroHours) + ')' : '';
+      P(
+        fr
+          ? 'Ajustement pour une période antérieure' + hours + ' — ' + amount + '.'
+          : 'Prior-period adjustment' + hours + ' — ' + amount + '.',
+      );
+      return true;
+    };
+    const paymentText = () => {
+      const payments = A.payments;
+      const date = A.meta.payDate && L.dateW(A.meta.payDate);
+      if (S.net == null) P(missingNet);
+      else if (payments.length === 1 && payments[0].amount === S.net && date) {
+        const { bank } = payments[0];
+        P(intent === 'net' ? k.net(L.money(S.net), date, bank) : k.deposit(date, bank, L.money(S.net)));
+        return;
+      } else P((fr ? 'Paie nette' : 'Net pay') + (date ? ' (' + date + ')' : '') + ' — ' + L.money(S.net) + '.');
+      if (!payments.length) {
+        if (intent === 'deposit') P(fr ? 'Aucun dépôt lisible sur le talon.' : 'No deposit could be read from the payslip.');
+        return;
+      }
+      if (payments.length > 1) P(payments.length + (fr ? ' dépôts' : ' deposits'));
+      payments.forEach((p, i) => Li((fr ? 'Dépôt ' : 'Deposit ') + (i + 1) + (p.bank ? ' · ' + p.bank : '') + ' — ' + money(p.amount)));
+      if (S.net != null && total(payments, 'amount') !== S.net)
+        P(fr ? 'Vérifiez les dépôts dans le PDF original.' : 'Check the deposits in the original PDF.');
+    };
     switch (intent) {
       case 'net': {
-        const pay = A.payments[0];
-        P(k.net(L.money(S.net), L.dateW(A.meta.payDate), pay ? pay.bank : ''));
-        P(k.netEq(L.money(S.gross), L.money(r2(S.gross - S.net)), L.money(S.net)));
+        paymentText();
+        if (S.gross != null && S.net != null) P(k.netEq(L.money(S.gross), L.money(r2(S.gross - S.net)), L.money(S.net)));
         link(s.tabs.pay, 'pay');
         break;
       }
@@ -526,7 +602,7 @@
         P(k.gross(L.money(S.gross), A.hoursPaid ? L.h(A.hoursPaid) : ''));
         const cats = {};
         A.earnings
-          .filter((x) => x.current)
+          .filter((x) => x.current && !x.retro && x.amount != null)
           .forEach((x) => {
             cats[x.cat] = (cats[x.cat] || 0) + x.amount;
           });
@@ -535,20 +611,26 @@
           .slice(0, 4)
           .map(([c, v]) => `${L.kind(c)} ${L.money(v)}`);
         if (top.length > 1) P(k.grossParts(top.join(', ')));
+        noteAdjustment();
         link(s.payNav ? s.payNav.earnings : s.tabs.pay, 'pay:c-earnings');
         break;
       }
       case 'withheld':
       case 'breakdown': {
+        if (S.net == null) {
+          P(missingNet);
+          link(s.seeChecks, 'checks');
+          break;
+        }
         const w = r2(S.gross - S.net);
         P(
-          intent === 'withheld'
+          intent === 'withheld' && S.gross
             ? k.withheld(L.money(w), L.pct((w / S.gross) * 100, 0))
             : k.breakdown(L.money(S.gross), L.money(S.net), L.money(w)),
         );
         const parts = A.split
           .filter((x) => x.id !== 'net' && x.amount > 0)
-          .map((x) => `${s.split[x.id]} ${L.money(x.amount)} (${L.pct((x.amount / S.gross) * 100, 0)})`);
+          .map((x) => s.split[x.id] + ' ' + L.money(x.amount) + (S.gross ? ' (' + L.pct((x.amount / S.gross) * 100, 0) + ')' : ''));
         P(k.partsHead);
         parts.forEach(Li);
         const big = [...A.taxes, ...A.deductions]
@@ -561,7 +643,7 @@
           const ins = [];
           const cur2 = A.earnings.filter((x) => x.current);
           if (cur2.some((x) => x.retro)) ins.push(k.noteRetro);
-          const ot = sum(cur2.filter((x) => x.cat === 'overtime').map((x) => x.hours));
+          const ot = sum(cur2.filter((x) => x.cat === 'overtime' && !x.retro).map((x) => x.hours));
           if (ot) ins.push(k.noteOt(L.h(ot)));
           if (A.checkStats.warn) ins.push(k.noteWarn(A.checkStats.warn));
           if (ins.length) P(ins.join(' '));
@@ -571,10 +653,11 @@
       }
       case 'deposit':
       case 'period': {
-        const pay = A.payments[0];
-        const freq = { 52: s.weekly, 26: s.biweekly, 24: s.semimonthly, 12: s.monthly }[A.meta.P];
-        if (intent === 'deposit') P(k.deposit(L.dateW(A.meta.payDate), pay ? pay.bank : '', L.money(S.net)));
-        P(k.period(L.range(A.meta.periodStart, A.meta.periodEnd), freq || ''));
+        const freq = !A.meta.frequencyUncertain && { 52: s.weekly, 26: s.biweekly, 24: s.semimonthly, 12: s.monthly }[A.meta.P];
+        if (intent === 'deposit') paymentText();
+        if (A.meta.periodStart && A.meta.periodEnd) P(k.period(L.range(A.meta.periodStart, A.meta.periodEnd), freq || ''));
+        else P(fr ? 'La période de paie est à confirmer.' : 'The pay period needs to be confirmed.');
+        if (A.meta.frequencyUncertain) P(fr ? 'La fréquence de paie est à confirmer.' : 'The pay frequency needs to be confirmed.');
         break;
       }
       case 'line_amount':
@@ -595,15 +678,20 @@
         }
         // double time: the overtime lines at twice the rate, or say there are none and give the rest of the overtime
         if (id === 'overtime' && e.dbl && intent === 'line_amount') {
-          const dbl = lineText(id, (l) => (l.mult || 1.5) >= 2);
+          const dbl = lineText(id);
           P(dbl || k.noDouble);
-          if (!dbl) P(lineText(id));
+          if (!dbl) P(lineText(id, true));
           link(k.see(L.kind(id)), goFor(id));
           break;
         }
         const text = lineText(id);
-        if (intent === 'explain' || !text) P(`${L.kind(id)}${lang === 'fr' ? ' : ' : ': '}${L.expl(id) || k.noExpl}`);
-        P(text || k.notOnSlip(L.kind(id)));
+        const past = text ? [] : scoped(id, true);
+        if (intent === 'explain' || (!text && !past.length)) P(`${L.kind(id)}${lang === 'fr' ? ' : ' : ': '}${L.expl(id) || k.noExpl}`);
+        if (past.length) {
+          P(fr ? 'Aucune ligne active pour cette paie.' : 'No current payment for this item.');
+          P(k.ytdLine(labelFor(id), money(total(past, 'ytd'))));
+        } else P(text || k.notOnSlip(labelFor(id)));
+        if (id === 'regular' || id === 'overtime') noteAdjustment();
         if (['evening', 'night'].includes(id)) P(shiftRate(id));
         if (text) link(k.see(L.kind(id)), goFor(id));
         break;
@@ -611,7 +699,12 @@
       case 'taxes_total':
       case 'tax_rate': {
         const inc = A.taxes.filter((t) => ['fedTax', 'qcTax', 'provTax'].includes(t.kind));
-        const it = r2(sum(inc.map((t) => t.amount)));
+        const it = total(inc, 'amount');
+        if (it == null) {
+          P(fr ? 'Le total des impôts est indisponible sur ce talon.' : 'Total income tax is unavailable on this payslip.');
+          link(s.seeChecks, 'checks');
+          break;
+        }
         P(
           k.incomeTax(
             inc.map((t) => `${L.kind(t.kind)} ${L.money(t.amount)}`).join(', '),
@@ -621,18 +714,21 @@
         );
         const gov = A.taxes.filter((t) => !['fedTax', 'qcTax', 'provTax'].includes(t.kind) && t.amount);
         if (gov.length) P(k.govPlans(gov.map((t) => `${L.kind(t.kind)} ${L.money(t.amount)}`).join(', ')));
-        if (intent === 'tax_rate' && S.gross && S.net != null) P(k.rateNote(L.pct(((S.gross - S.net) / S.gross) * 100, 0)));
+        if (intent === 'tax_rate' && S.gross && S.net != null && A.province === 'QC')
+          P(k.rateNote(L.pct(((S.gross - S.net) / S.gross) * 100, 0)));
         link(s.payNav ? s.payNav.taxes : s.tabs.pay, 'pay:c-taxes');
         break;
       }
       case 'hours': {
         if (!A.hoursPaid) {
           P(k.noHours);
+          noteAdjustment();
           break;
         }
         const segs = A.hoursByCat.map((x) => `${s.cat[x.cat] || L.kind(x.cat)} ${L.h(x.hours)}`);
         P(k.hours(L.h(A.hoursPaid), segs.join(', ')));
         if (e.line && lines(A, e.line).length) P(lineText(e.line));
+        noteAdjustment();
         if (A.premiumHours) P(k.premHours(L.num(A.premiumHours), L.num(A.hoursWorked)));
         link(s.payNav ? s.payNav.earnings : s.tabs.pay, 'pay:c-earnings');
         break;
@@ -644,7 +740,7 @@
         const others = [
           ...new Set(
             A.earnings
-              .filter((x) => x.current && x.rate && x.cat === 'regular' && Math.abs(x.rate - A.mainRate) > 0.004)
+              .filter((x) => x.current && !x.retro && x.rate && x.cat === 'regular' && Math.abs(x.rate - A.mainRate) > 0.004)
               .map((x) => x.rate),
           ),
         ];
@@ -653,6 +749,22 @@
         break;
       }
       case 'per_hour': {
+        if (noteAdjustment()) {
+          if (A.hoursPaid && A.retroAmount != null && !A.earnings.some((x) => x.current && x.retro && x.amount == null)) {
+            const rate = L.money((S.gross - A.retroAmount) / A.hoursPaid);
+            P(
+              fr
+                ? 'Hors ajustement, la moyenne brute est de ' + rate + ' par heure payée.'
+                : 'Excluding the adjustment, gross pay averaged ' + rate + ' per paid hour.',
+            );
+          }
+          P(fr ? 'Le net par heure de cette période est indisponible.' : 'Net pay per hour for this period is unavailable.');
+          break;
+        }
+        if (S.net == null) {
+          P(missingNet);
+          break;
+        }
         if (!A.hoursPaid) {
           P(k.noHours);
           break;
@@ -691,53 +803,98 @@
         break;
       }
       case 'ytd': {
-        if (e.line && lines(A, e.line).length) {
-          const ls = lines(A, e.line);
-          P(k.ytdLine(L.kind(e.line), L.money(r2(sum(ls.map((l) => l.ytd))))));
-        } else P(k.ytd(L.money(S.grossYtd), L.money(S.netYtd), L.money(r2(S.grossYtd - S.netYtd)), L.date(A.meta.payDate)));
+        const nq = normalize(question);
+        const requested = nq.match(/\b20\d\d\b/)?.[0];
+        if (!A.meta.year || (requested && Number(requested) !== A.meta.year)) {
+          P(
+            fr
+              ? 'Sélectionnez un talon daté de l’année demandée pour consulter le cumul.'
+              : 'Select a payslip dated in the requested year to see its totals.',
+          );
+          break;
+        }
+        if (e.line) {
+          const ls = scoped(e.line, true);
+          const h = total(ls, 'ytdHours');
+          const hours = h != null && /\b(hours?|heures?|worked|travaille)\b/.test(nq) ? ' (' + L.h(h) + ')' : '';
+          P(k.ytdLine(labelFor(e.line), money(total(ls, 'ytd')) + hours));
+        } else if (/\b(impots?|taxes|tax)\b/.test(nq)) {
+          const taxable = A.taxes.filter((t) => ['fedTax', 'qcTax', 'provTax'].includes(t.kind));
+          P(k.ytdLine(fr ? 'Impôt sur le revenu' : 'Income tax', money(total(taxable, 'ytd'))));
+        } else {
+          const withheld = S.grossYtd == null || S.netYtd == null ? null : r2(S.grossYtd - S.netYtd);
+          P(k.ytd(money(S.grossYtd), money(S.netYtd), money(withheld), L.date(A.meta.payDate)));
+        }
         link(s.tabs.year, 'year');
         break;
       }
       case 'maximums': {
-        const mx = A.taxes.filter((t) => t.annualMax && (!e.line || t.kind === e.line || (e.line === 'qpp' && t.kind === 'qpp2')));
+        const mx = A.taxes.filter(
+          (t) =>
+            A.province === 'QC' &&
+            t.annualMax &&
+            t.ytd != null &&
+            (!e.line || t.kind === e.line || (e.line === 'qpp' && t.kind === 'qpp2')),
+        );
         const Pj = A.projections || {};
         if (!mx.length) {
-          P(k.noMax);
+          P(
+            fr
+              ? 'Ce talon ne permet pas de vérifier le maximum annuel demandé.'
+              : 'The requested annual limit cannot be verified from this payslip.',
+          );
           break;
         }
         mx.forEach((t) => {
-          const p = Pj[t.kind];
-          (mx.length > 1 ? Li : P)(
-            k.maxLine(
-              L.kind(t.kind),
-              L.money(t.ytd),
-              L.money(t.annualMax),
-              t.maxReached ? k.maxHit : p && p.thisYear ? k.maxSoon(L.dateS(p.date), L.money(p.perPay)) : k.maxLater,
-            ),
-          );
+          const p = !A.meta.frequencyUncertain && Pj[t.kind];
+          let status = fr ? 'Date prévue indisponible.' : 'Forecast date unavailable.';
+          if (t.excess > 0)
+            status = fr
+              ? 'Le cumul dépasse le maximum de ' + L.money(t.excess) + '. Vérifiez les ajustements.'
+              : 'The total exceeds the limit by ' + L.money(t.excess) + '. Check any adjustments.';
+          else if (t.maxReached) status = k.maxHit;
+          else if (p) status = p.thisYear ? k.maxSoon(L.dateS(p.date), L.money(p.perPay)) : k.maxLater;
+          (mx.length > 1 ? Li : P)(k.maxLine(L.kind(t.kind), L.money(t.ytd), L.money(t.annualMax), status));
         });
         link(s.yearNav ? s.yearNav.max : s.tabs.year, 'year:y-max');
         break;
       }
       case 'slips': {
-        const all = [...(A.slips ? A.slips.t4.map((x) => ['T4', ...x]) : []), ...(A.slips ? A.slips.rl1.map((x) => [s.rl1, ...x]) : [])];
-        if (!all.length) {
-          P(k.noSlips);
-          break;
-        }
-        // the slip's own letters ("B.A") against the asked ones ("ba"); "box B" on a 2024 slip finds B.A and B.B
-        const key = (b) =>
-          String(b)
-            .toLowerCase()
-            .replace(/[^a-z0-9]/g, '');
-        const exact = e.box ? all.filter((x) => key(x[1]) === e.box) : [];
-        const want = exact.length ? exact : e.box ? all.filter((x) => key(x[1]).startsWith(e.box)) : [];
-        const rows = (want.length ? want : all.filter((x) => ['empIncome', 'fedTax', 'qcTax', 'qpp', 'ei'].includes(x[2]))).map(
-          (x) => `${x[0]} ${lang === 'fr' ? 'case' : 'box'} ${x[1]} (${s.slipName[x[2]] || x[2]}) ${L.money(x[3])}`,
+        // Imported annual forms never enter Ask. A box is meaningful only for its requested form.
+        const named = ['t4', 'rl1'].filter((form) => e.ids.includes('t:' + form));
+        const forms = named.length ? named : ['t4', 'rl1'];
+        const key = (id) => id.toLowerCase().replace(/[^a-z0-9]/g, '');
+        const supported = e.box && forms.some((f) => A.slipBoxes?.[f]?.some((id) => key(id) === e.box));
+        const rows = forms.flatMap((form) =>
+          (A.slips?.[form] || [])
+            .filter(
+              ([id, kind, amount]) =>
+                amount != null && (e.box ? key(id) === e.box : ['empIncome', 'fedTax', 'qcTax', 'qpp', 'ei'].includes(kind)),
+            )
+            .map(
+              ([id, kind, amount]) =>
+                (form === 't4' ? 'T4' : s.rl1) +
+                (fr ? ' case ' : ' box ') +
+                id +
+                ' (' +
+                (s.slipName[kind] || kind) +
+                ') ' +
+                L.money(amount),
+            ),
         );
-        P(k.slips(L.date(A.meta.payDate)));
-        if (e.box && !want.length) P(k.slipEmpty(e.box.toUpperCase()));
-        rows.forEach(Li);
+        if (rows.length) {
+          P(
+            fr
+              ? 'Estimations selon le talon du ' + L.date(A.meta.payDate) + '.'
+              : 'Estimates from the payslip dated ' + L.date(A.meta.payDate) + '.',
+          );
+          rows.forEach(Li);
+        } else if (!e.box) P(k.noSlips);
+        else if (!supported)
+          P(fr ? 'Cette case n’est pas prise en charge pour le feuillet demandé.' : 'This box is unsupported for the requested form.');
+        else P(fr ? 'Ce talon ne permet pas d’estimer cette case.' : 'This payslip has no estimate for that box.');
+        if (A.meta.year === 2025)
+          P(fr ? 'Consultez Année pour voir les montants des feuillets importés.' : 'See Year for amounts from imported forms.');
         link(s.yearNav ? s.yearNav.slips : s.tabs.year, 'year:y-slips');
         break;
       }
@@ -756,14 +913,14 @@
         break;
       }
       case 'checks': {
-        const st = A.checkStats;
-        const warn = A.checks.filter((c) => c.status === 'warn');
-        P(warn.length ? k.checksWarn(warn.length, st.ok + st.warn) : k.checksOk(st.ok));
-        warn
-          .slice(0, 3)
-          .forEach((c) =>
-            Li(`${typeof c.title === 'function' ? c.title(L) : c.title}. ${typeof c.detail === 'function' ? c.detail(L) : c.detail}`),
-          );
+        const verdict = PD.checkVerdict(A, L);
+        P(verdict.headline);
+        P(verdict.summary);
+        for (const c of verdict.attention.filter((item, i) => i < 3 || item.outcome === 'different')) {
+          const title = typeof c.title === 'function' ? c.title(L) : c.title;
+          const detail = typeof c.detail === 'function' ? c.detail(L) : c.detail;
+          Li(detail && verdict.attention.length <= 3 ? title + '. ' + detail : title);
+        }
         link(s.seeChecks, 'checks');
         break;
       }
@@ -969,6 +1126,81 @@
   }
 
   /* ---------- two payslips side by side ---------- */
+  // Work and rates give context to the amounts. They must stay visible even when many deductions changed.
+  function compareWork(P, before, after, L, k, dt, sgn) {
+    const fr = L.lang === 'fr';
+    const oldJob = normalize(before.meta.position),
+      newJob = normalize(after.meta.position);
+    if (oldJob && newJob && oldJob !== newJob)
+      P(fr ? 'Les deux talons indiquent des postes différents.' : 'The two payslips list different positions.');
+
+    // Count actual work once. Premium hours overlap it and back pay belongs to an earlier period.
+    const hours = (X) => {
+      const rows = X.earnings.filter((x) => x.current && !x.retro && ['regular', 'overtime'].includes(x.cat));
+      return rows.length && rows.every((x) => x.hours != null) ? r2(X.hoursWorked) : null;
+    };
+    const h0 = hours(before),
+      h1 = hours(after);
+    if (h0 != null && h1 != null) {
+      if (h0 !== h1)
+        P(fr ? `Les heures travaillées sont passées de ${L.h(h0)} à ${L.h(h1)}.` : `Hours worked went from ${L.h(h0)} to ${L.h(h1)}.`);
+      else if (before.mainRate !== after.mainRate)
+        P(fr ? `Vous avez travaillé ${L.h(h0)} dans les deux périodes.` : `You worked ${L.h(h0)} in both periods.`);
+    }
+
+    // Separate a rate change from an hours change only for two fully priced, single-rate periods.
+    const regular = (X) => {
+      const rows = X.earnings.filter((x) => x.current && !x.retro && x.cat === 'regular');
+      const rates = new Map();
+      for (const x of rows) {
+        if (!(x.rate > 0 && x.hours > 0) || x.amount == null) return null;
+        rates.set(x.rate, (rates.get(x.rate) || 0) + x.hours);
+      }
+      return rates.size ? { rates, hours: sum(rows.map((x) => x.hours)), pay: r2(sum(rows.map((x) => x.amount))) } : null;
+    };
+    const old = regular(before),
+      next = regular(after);
+    if (!old || !next) return;
+    if (old.rates.size > 1 || next.rates.size > 1) {
+      const detail = (r) =>
+        [...r.rates]
+          .sort(([a], [b]) => a - b)
+          .map(([rate, h]) => `${L.h(h)} × ${L.money(rate)}`)
+          .join(', ');
+      if (detail(old) !== detail(next)) {
+        P(fr ? 'Heures régulières par taux horaire' : 'Regular hours at each rate');
+        P(`${dt(before)} — ${detail(old)}`);
+        P(`${dt(after)} — ${detail(next)}`);
+      }
+      return;
+    }
+    const r0 = before.mainRate,
+      r1 = after.mainRate;
+    if (!r0 || !r1 || Math.abs(r1 - r0) <= 0.004) return;
+    P(k.drvRate(L.money(r0), L.money(r1)));
+    if (r2(old.hours * r0) !== old.pay || r2(next.hours * r1) !== next.pay) return;
+    const atOldRate = r2(next.hours * r0);
+    const rateEffect = sgn(r2(next.pay - atOldRate));
+    const hoursEffect = sgn(r2(atOldRate - old.pay));
+    P(
+      fr
+        ? `Pour les ${L.h(next.hours)} régulières du deuxième talon, le changement de taux représente ${rateEffect} avant retenues.`
+        : `For the ${L.h(next.hours)} of regular work on the second payslip, the rate change accounts for ${rateEffect} before deductions.`,
+    );
+    if (r2(old.hours) !== r2(next.hours))
+      P(
+        fr
+          ? `Au taux précédent, la différence d’heures régulières représente ${hoursEffect} avant retenues.`
+          : `At the earlier rate, the change in regular hours accounts for ${hoursEffect} before deductions.`,
+      );
+  }
+
+  // Never infer a match from shared dates, similar pay, or positions. A position can legitimately change.
+  const sameWorker = (a, b) =>
+    ['name', 'company', 'employeeId'].every((field) => {
+      const value = PD.key(a?.meta?.[field]);
+      return /[\p{L}\p{N}]/u.test(value) && !/[*•]/.test(value) && value === PD.key(b?.meta?.[field]);
+    });
   function compare(out, P, Li, link, ctx, L, k, e) {
     const { recs, cur } = ctx;
     if (recs.length < 2) {
@@ -977,17 +1209,57 @@
       out.open = true;
       return;
     }
-    const order = recs.map((r, i) => [r.A.meta.payDate || '', i]).sort();
-    const pos = order.findIndex(([, i]) => i === cur);
-    const other = order[pos > 0 ? pos - 1 : pos + 1][1];
-    const [A, B] = pos > 0 ? [recs[cur].A, recs[other].A] : [recs[other].A, recs[cur].A]; // A = later, B = earlier
-    const yr = (x) => (x.meta.payDate || '').slice(0, 4);
-    const dt = (x) => (yr(A) !== yr(B) ? L.dateSY : L.dateS)(x.meta.payDate); // name the year when they differ
-    const dn = r2(A.summary.net - B.summary.net),
-      dg = r2(A.summary.gross - B.summary.gross);
+    const order = recs
+      .map((r, i) => ({ i, a: r.A }))
+      .filter(({ a }) => sameWorker(a, recs[cur].A))
+      .sort(
+        ({ a }, { a: b }) =>
+          (a.meta.payDate || '').localeCompare(b.meta.payDate || '') || (a.meta.periodEnd || '').localeCompare(b.meta.periodEnd || ''),
+      );
+    const pos = order.findIndex(({ i }) => i === cur);
+    if (pos < 0 || order.length < 2) {
+      P(
+        L.lang === 'fr'
+          ? 'Pour comparer deux talons, il faut le même nom, le même numéro d’employé et le même employeur sur les deux.'
+          : 'To compare two payslips, both must show the same name, employee ID and employer.',
+      );
+      out.open = true;
+      return;
+    }
+    const next = pos > 0 ? pos : 1;
+    const { a: A, i: ai } = order[next];
+    const { a: B, i: bi } = order[next - 1];
+    if (!A.meta.payDate || !B.meta.payDate) {
+      P(L.lang === 'fr' ? 'Confirmez les dates des deux paies avant la comparaison.' : 'Confirm both pay dates before comparing.');
+      return;
+    }
+    const yr = (x) => x.meta.payDate.slice(0, 4);
+    const dt = (x) => {
+      const date = (yr(A) !== yr(B) ? L.dateSY : L.dateS)(x.meta.payDate);
+      if (A.meta.payDate !== B.meta.payDate) return date;
+      const i = x === A ? ai : bi;
+      return date + ' (#' + (recs[i].id ?? i + 1) + ')';
+    };
+    const dg = r2(A.summary.gross - B.summary.gross);
     const sgn = (v) => (v > 0 ? '+' : v < 0 ? '−' : '±') + L.money(Math.abs(v)).replace(/^-/, '');
-    P(k.compareHead(dt(A), L.money(A.summary.net), dt(B), L.money(B.summary.net), sgn(dn)));
-    P(k.compareGross(L.money(A.summary.gross), L.money(B.summary.gross), sgn(dg)));
+    if (A.summary.net == null || B.summary.net == null)
+      P(
+        L.lang === 'fr'
+          ? 'La différence de paie nette est indisponible. Vérifiez les deux talons.'
+          : 'The net pay difference is unavailable. Check both payslips.',
+      );
+    else P(k.compareHead(dt(B), L.money(B.summary.net), dt(A), L.money(A.summary.net), sgn(r2(A.summary.net - B.summary.net))));
+    P(k.compareGross(L.money(B.summary.gross), L.money(A.summary.gross), sgn(dg)));
+    compareWork(P, B, A, L, k, dt, sgn);
+    if ([A, B].some((x) => x.earnings.some((row) => row.current && row.amount == null))) {
+      P(
+        L.lang === 'fr'
+          ? 'Une ligne de gains est incomplète. Vérifiez les montants avant de comparer les variations par catégorie.'
+          : 'An earnings line is incomplete. Check the amounts before comparing changes by category.',
+      );
+      link(L.s.seeChecks, 'checks');
+      return;
+    }
     // what moved: hours and earnings by type, then every tax and deduction
     const drivers = [];
     const byCat = (X) => {
@@ -996,8 +1268,9 @@
         .filter((x) => x.current)
         .forEach((x) => {
           const c = x.retro ? 'retro' : x.cat;
+          if (e.line === 'overtime' && c === 'overtime' && !overtimeMatches(e, x)) return;
           m[c] = m[c] || { a: 0, h: 0 };
-          m[c].a += x.amount || 0;
+          m[c].a += x.amount;
           m[c].h += x.hours || 0;
         });
       return m;
@@ -1009,8 +1282,10 @@
         b = cb[c] || { a: 0, h: 0 },
         da = r2(a.a - b.a),
         dh = r2(a.h - b.h);
-      if (Math.abs(da) >= 0.5)
-        drivers.push({ id: c, net: da, text: k.drvEarn(L.kind(c), sgn(da), dh ? (dh > 0 ? '+' : '−') + L.h(Math.abs(dh)) : '') });
+      if (Math.abs(da) >= 0.5 || (c === e.line && (da || dh))) {
+        const name = lineName(c, e, L);
+        drivers.push({ id: c, net: da, text: k.drvEarn(name, sgn(da), dh ? (dh > 0 ? '+' : '−') + L.h(Math.abs(dh)) : '') });
+      }
     }
     const amt = (X, kind) =>
       sum([...X.taxes, ...X.deductions].filter((x) => (x.kind === 'other' ? 'otherDed' : x.kind) === kind).map((x) => x.amount));
@@ -1021,26 +1296,40 @@
       const a = amt(A, kd),
         b = amt(B, kd),
         dd = r2(a - b);
-      if (Math.abs(dd) < 0.5) continue;
+      if (!dd || (kd !== e.line && Math.abs(dd) < 0.5)) continue;
       const t = A.taxes.find((x) => x.kind === kd);
-      const why = t && t.maxReached && !a ? k.drvMax : TAXK.includes(kd) && Math.sign(dd) === Math.sign(dg) ? k.drvFollows : '';
+      const why =
+        t && t.maxReached && !a ? k.drvMax : yr(A) === yr(B) && TAXK.includes(kd) && Math.sign(dd) === Math.sign(dg) ? k.drvFollows : '';
       drivers.push({ id: kd, net: -dd, text: k.drvDed(L.kind(kd), sgn(dd), why) });
     }
-    if (A.mainRate && B.mainRate && Math.abs(A.mainRate - B.mainRate) > 0.004)
-      drivers.push({ id: 'rate', net: 0.001, text: k.drvRate(L.money(B.mainRate), L.money(A.mainRate)) });
     drivers.sort((x, y) => Math.abs(y.net) - Math.abs(x.net));
-    const focus = e.line ? drivers.filter((x) => x.id === e.line || (e.line === 'retro' && x.id === 'retro')) : [];
-    if (e.line && !focus.length) P(k.compareSame(L.kind(e.line)));
-    const list = (focus.length ? focus : drivers).slice(0, 5);
+    const list = e.line ? drivers.filter((x) => x.id === e.line) : drivers.slice(0, 5);
+    if (e.line === 'erPension') {
+      // Employer contributions do not reduce take-home pay.
+      const paid = (X) => sum(lines(X, e.line).map((x) => x.amount));
+      const diff = r2(paid(A) - paid(B));
+      if (diff) list.push({ text: k.drvEarn(L.kind(e.line), sgn(diff), '') });
+    }
     if (list.length) {
       P(k.compareWhy);
       list.forEach((x) => Li(x.text));
+    } else if (e.line) {
+      const name = lineName(e.line, e, L);
+      const present =
+        ca[e.line] || cb[e.line] || kinds.has(e.line) || (e.line === 'erPension' && [A, B].some((x) => lines(x, e.line).length));
+      P(
+        present
+          ? k.compareSame(name)
+          : L.lang === 'fr'
+            ? `Aucun des deux talons n’indique ce poste de paie (${name}).`
+            : `Neither payslip lists ${name}.`,
+      );
     } else P(k.compareNone);
-    if (drivers.length > list.length && !focus.length) P(k.compareMore(drivers.length - list.length));
+    if (drivers.length > list.length && !e.line) P(k.compareMore(drivers.length - list.length));
     link(L.s.yearNav ? L.s.yearNav.hist : L.s.tabs.year, 'year:y-hist');
   }
 
   /* the answer as plain text (tests, copying) */
   const text = (out) => out.paras.map((p) => (p.li ? '- ' + p.li : p)).join('\n');
-  PD.Ask = { normalize, featureIds, classify, entities, decide, answer, langOf, text };
+  PD.Ask = { normalize, featureIds, classify, entities, decide, answer, langOf, sameWorker, text };
 })();

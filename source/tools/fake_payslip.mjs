@@ -90,6 +90,7 @@ export function makePayslip(o = {}) {
   const payDate = o.payDate || addDays(end, o.payDelay == null ? 5 : o.payDelay);
   const year = +payDate.slice(0, 4);
   const gov = PD.GOV[year];
+  const basicClaim = (table) => (Array.isArray(table) ? table.findLast((entry) => entry.from <= payDate) : table)?.bpa ?? null;
   const D = { from: start, to: end, raw: `${mdy(start)} - ${mdy(end)}` };
   const E = o.rows ? o.rows(EARN.map((x) => x.slice())) : EARN;
   const back = o.back || 0; // pays before the reference week: fixed year-to-date amounts are that much lower
@@ -241,7 +242,7 @@ export function makePayslip(o = {}) {
         { label: 'Vacances accumulées', value: 3540.12 },
       ],
       withholding: [
-        { label: 'Montant total de la demande', federal: 16452, provincial: 18952 },
+        { label: 'Montant total de la demande', federal: basicClaim(gov.fed), provincial: basicClaim(gov.qc) },
         { label: 'Habitant de zone visée par le règlement', federal: 0, provincial: 0 },
         { label: "Montants d'impôt supplémentaire", federal: 0, provincial: 0 },
         { label: 'Retenues/crédits annuels', federal: 0, provincial: 0 },
@@ -286,10 +287,10 @@ export function makePayslip(o = {}) {
     t.qpp2Ytd = pv.qpp2;
   }
   // QPP worked out over a chosen number of pays (53 in a year with 53 pay dates); otherwise the app's first choice
-  const qppFixed = o.qppPays ? r2(Math.max(0, gross + provTB - gov.qpp.exempt / o.qppPays) * gov.qpp.rate) : null;
+  const qppFixed = o.qppPays ? r2(Math.max(0, gross + provTB - PD.qppExemption(gov.qpp, o.qppPays)) * gov.qpp.rate) : null;
   for (let i = 0; i < 6; i++) {
     if (qppFixed != null) t.qpp = qppFixed;
-    const A = PD.analyze(build(t));
+    const A = PD.analyze(build(t), { payPeriods: o.qppPays || (days === 7 ? 52 : days === 14 ? 26 : days < 20 ? 24 : 12) });
     const g = A.govChecks;
     if (qppFixed == null) t.qpp = g.qpp.expected;
     if (pv.qpp != null) t.qppYtd = r2(pv.qpp + t.qpp);

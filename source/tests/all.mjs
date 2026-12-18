@@ -48,9 +48,15 @@ function serve(dir) {
 
 const SUITES = [
   ['rules', 'tests/rules.mjs', { PAYSLIPS: real.join(' ') }],
+  ['parser', 'tests/parser-review.mjs'],
+  ['verdict', 'tests/verdict-review.mjs'],
+  ['payroll', 'tests/payroll-review.mjs'],
+  ['taxforms', 'tests/taxforms.mjs'],
   ['unlock', 'tests/unlock.mjs', real.length ? { PAYSLIP: real[0] } : {}],
   ['assistant', 'tests/assistant.mjs'],
   ['ui', 'tests/ui.mjs'],
+  ['records', 'tests/records-review.mjs'],
+  ['session', 'tests/session-review.mjs'],
   ['privacy', 'tests/privacy.mjs', { BASE }],
   ['pages', 'tests/pages.mjs', { BASE }],
   ['standalone', 'tests/pages-standalone.mjs', { BASE }],

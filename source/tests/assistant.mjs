@@ -15,7 +15,10 @@ import '../src/assistant-model.js';
 import '../src/assistant.js';
 const PD = globalThis.PD;
 const ROOT = new URL('..', import.meta.url);
-const ok = (n, c, extra = '') => console.log((c ? 'PASS ' : 'FAIL ') + n + (extra ? '  ' + extra : ''));
+const ok = (n, c, extra = '') => {
+  console.log((c ? 'PASS ' : 'FAIL ') + n + (extra ? '  ' + extra : ''));
+  if (!c) process.exitCode = 1;
+};
 const show = process.argv.includes('--show');
 // the app's own formatter, taken from ui.js
 const ui = fs.readFileSync(new URL('src/ui.js', ROOT), 'utf8');
@@ -144,8 +147,7 @@ ok(`one question takes ${ms.toFixed(2)} ms`, ms < 5);
   r = ask('ma paie est-tu correcte');
   ok('checks summary', r.intent === 'checks');
   r = ask('pourquoi ma paie est différente de la semaine passée');
-  if (recs.length > 1)
-    ok('comparison explains the change with two payslips', r.intent === 'compare' && r.paras.length >= 3, txt(r).slice(0, 160));
+  if (recs.length > 1) ok('comparison explains the change with two payslips', r.intent === 'compare' && r.paras.length >= 3);
   else ok('comparison asks for a second payslip', r.intent === 'compare' && r.open === true);
   if (recs.length > 1) {
     const ys = recs.map((x) => (x.A.meta.payDate || '').slice(0, 4));
@@ -153,7 +155,6 @@ ok(`one question takes ${ms.toFixed(2)} ms`, ms < 5);
       ok(
         'comparison across years names both years',
         ys.every((y) => r.paras[0].includes(y)),
-        r.paras[0],
       );
   }
   // holiday names, the more specific first ("lendemain de Noël" is not Noël, "jour de l'An" has no word longer than 3 letters)
@@ -173,6 +174,57 @@ ok(`one question takes ${ms.toFixed(2)} ms`, ms < 5);
       ok(`holiday name: “${q2}”`, d.hol === ids.indexOf(id), `got ${d.hol >= 0 ? nameOf(ids[d.hol]) : 'none'}`);
     }
   }
+}
+// A change in regular pay can reflect both hours and rates. Use only the made-up worker and rates.
+{
+  const { makePayslip, RATES } = await import('../tools/fake_payslip.mjs');
+  const slip = (position, rows, start) => ({ A: PD.analyze(makePayslip({ header: { position }, start, rows: () => rows })) });
+  const regular = (h, rate) => ['Heures régulières', h, rate, h];
+  const night = (h) => ['Prime de nuit', h, RATES.night, h];
+  const retro = [...regular(60, 0.75), null, { from: '2026-05-03', to: '2026-05-09' }];
+  const earlier = slip('Poste Alpha', [regular(40, RATES.second), night(40)], '2025-11-02');
+  const later = slip('Poste Beta', [regular(16, RATES.main), regular(16, RATES.main), night(16), night(16), retro]);
+  const en = makeL('en', null);
+  const ask = (q, recs = [earlier, later], cur = 1) => PD.Ask.text(PD.Ask.answer(q, { recs, cur, makeL, lang: 'en' }));
+  const q = 'Why is my paycheck lower?';
+  const a = ask(q);
+  ok(
+    'comparison names both years in order, even if the older payslip is selected last',
+    /2025.*2026/.test(a) && a === ask(q, [later, earlier]),
+  );
+  ok('positions differ without repeating job titles', a.includes('different positions') && !/Alpha|Beta/.test(a));
+  ok(
+    'rate change stays visible alongside the five largest money changes',
+    a.includes(en.s.ask.drvRate(en.money(RATES.second), en.money(RATES.main))) && a.split('\n- ').length === 6,
+  );
+  ok('worked hours exclude split shift premiums and retroactive pay', a.includes('from 40 h to 32 h'));
+  ok(
+    'regular pay effects reconcile on top of premiums and back pay',
+    a.includes('−' + en.money(32 * (RATES.second - RATES.main))) && a.includes('−' + en.money(8 * RATES.second)),
+  );
+  const fr = ask('Pourquoi ma paie a baissé?');
+  ok('comparison in French', fr.includes('postes différents') && fr.includes('de 40 h à 32 h') && fr.includes('avant retenues'));
+  ok('a back-pay adjustment is not a second hourly rate', !ask('What is my hourly rate?').includes(en.money(retro[2])));
+  const mixed = slip('  poste   ALPHÁ ', [regular(30, RATES.main), regular(10, RATES.second)]);
+  const b = ask('Why did my hourly rate change?', [earlier, mixed]);
+  ok(
+    'mixed rates show hours at each rate with no inferred position change or single-rate estimate',
+    b.includes('30 h × ' + en.money(RATES.main)) &&
+      b.includes('10 h × ' + en.money(RATES.second)) &&
+      !/different positions|accounts for/.test(b),
+  );
+  const plain = slip('', [regular(40, RATES.second), night(39.8)]);
+  const c = ask('Compare my night shift premiums', [earlier, plain]);
+  ok('a named premium change under 50 cents is still shown', c.includes('−' + en.money(0.25)) && !/different positions/.test(c));
+  const d = ask('What changed in my regular hours?', [slip('', [regular(40, 30)]), slip('', [regular(50, 24)])]);
+  ok('equal total earnings can hide a change in hours', d.includes('+10 h') && !d.includes('is the same'));
+  ok('absent earnings are not mistaken for an unchanged amount', ask('Compare my vacation pay').includes('Neither payslip'));
+  ok(
+    'employer pension is compared separately from employee deductions',
+    ask('Compare my employer pension').includes('−' + en.money(earlier.A.employer[0].amount - later.A.employer[0].amount)),
+  );
+  const unpriced = slip('', [[...regular(32, RATES.main), null, null, 32 * RATES.main + 1]]);
+  ok('no attribution when hours × rate fails to reconcile', !ask(q, [earlier, unpriced]).includes('accounts for'));
 }
 // double time is overtime at twice the rate: a question about it gets only those lines, or hears there are none
 {
@@ -218,4 +270,162 @@ ok(`one question takes ${ms.toFixed(2)} ms`, ms < 5);
     en.pensionTotal('$1', '$2'),
   );
   ok('current year: text unchanged', now === PD.STR.en);
+}
+
+// Regressions from the product review. These use only fictional inputs even in a private test run.
+{
+  const { makePayslip, payslipPdf } = await import('./fixtures.mjs');
+  const read = async (p) => {
+    const { doc, pages } = await PD.extractPages(pdfjs, await payslipPdf(p));
+    try {
+      return PD.analyze(PD.parsePayslip(pages));
+    } finally {
+      await doc.loadingTask.destroy();
+    }
+  };
+  const en = makeL('en'),
+    fr = makeL('fr');
+  const ask = (q, ...slips) =>
+    PD.Ask.text(
+      PD.Ask.answer(q, {
+        recs: slips.map((A, i) => ({ A, id: 11 + i })),
+        cur: slips.length - 1,
+        makeL,
+        lang: 'en',
+      }),
+    );
+  const p = makePayslip();
+  const base = await read(p);
+  const older = await read(makePayslip({ start: '2025-12-14' }));
+  const different = (meta) => ({ ...older, meta: { ...older.meta, ...meta } });
+  const q = 'What changed since my last payslip?';
+  for (const meta of [{ employeeId: '000999' }, { company: 'Example B' }, { name: 'Example B' }, { employeeId: '' }]) {
+    const worker = different(meta);
+    ok(
+      'comparison requires a matching ' + Object.keys(meta)[0],
+      !PD.Ask.sameWorker(base, worker) &&
+        ask(q, worker, base).includes('same name') &&
+        !ask('Why is my pay lower?', worker, base).includes('$'),
+    );
+  }
+  const unrelated = different({ employeeId: '123', payDate: '2026-10-01' });
+  ok('irrelevant worker between dates is skipped', ask(q, older, unrelated, base) === ask(q, older, base));
+  const sameDay = different({ payDate: base.meta.payDate });
+  const two = ask(q, sameDay, base);
+  ok('same-day payment labels use stable session identifiers', two.includes('#11') && two.includes('#12'));
+  const blank = makePayslip();
+  blank.summary.columns.at(-1).current = null;
+  const missing = await read(blank);
+  ok(
+    'unavailable net never implies a zero or an invented difference',
+    ask('What is my net pay?', missing).includes('could not be read') &&
+      ask(q, missing, base).includes('net pay difference is unavailable') &&
+      !ask('What is my net pay?', missing).includes(en.money(0)),
+  );
+  const zero = { ...base, summary: { ...base.summary, net: 0 }, payments: [] };
+  ok('a real net amount of zero stays visible', ask('What is my net pay?', zero).includes(en.money(0)));
+
+  const incomplete = makePayslip();
+  incomplete.sections[0].rows.push({
+    desc: 'Temps supplémentaire 1.5',
+    dates: incomplete.sections[0].rows[0].dates,
+    values: { hours: 5, rate: 30 },
+  });
+  const unpriced = await read(incomplete);
+  ok('unpriced earnings do not become a zero-valued change', ask(q, older, unpriced).includes('line is incomplete'));
+
+  const inflated = makePayslip();
+  const row = inflated.sections[1].rows[1].values;
+  row.amount += 100;
+  row.ytd += 100;
+  for (const key of ['current', 'ytd']) {
+    inflated.summary.columns[2][key] += 100;
+    inflated.summary.columns[4][key] -= 100;
+  }
+  inflated.payments[0].amount -= 100;
+  const delta = await read(inflated); // the printed subtotal is now inconsistent too
+  const noRules = makePayslip();
+  for (const key of ['periodStart', 'periodEnd', 'payDate']) noRules.header[key] = noRules.header[key].replace('2026', '2022');
+  const unknown = await read(noRules);
+  const split = makePayslip();
+  const first = split.payments[0];
+  split.payments = [
+    { ...first, bank: 'Alpha', amount: 150 },
+    { ...first, bank: 'Beta', amount: first.amount - 150 },
+  ];
+  const deposits = await read(split);
+  for (const [L, query, deposit] of [
+    [en, 'Is my pay correct?', 'When is my deposit?'],
+    [fr, 'Ma paie est-tu correcte?', 'Quand est mon dépôt?'],
+  ]) {
+    const check = ask(query, delta),
+      gap = ask(query, unknown);
+    ok(
+      'shared verdict and precise tax difference in ' + L.lang,
+      check.includes(PD.checkVerdict(delta, L).headline) && check.includes(L.money(100)),
+    );
+    ok('unsupported year explained in ' + L.lang, gap.includes(PD.checkVerdict(unknown, L).headline) && gap.includes('2022'));
+    const answer = ask(deposit, deposits);
+    ok(
+      'individual deposits in ' + L.lang,
+      answer.includes('Alpha') && answer.includes('Beta') && answer.includes(L.money(150)) && answer.includes(L.money(first.amount - 150)),
+    );
+  }
+  const unreadable = { ...deposits, payments: [{ ...first, amount: null }] };
+  ok('unknown deposit is not assigned the net amount', ask('When is my deposit?', unreadable).includes('amount unavailable'));
+  const other = { ...base, province: 'other' };
+  ok('no Québec EI maximum outside Québec', ask('When do I stop paying EI?', other).includes('cannot be verified'));
+  const uncertain = { ...base, meta: { ...base.meta, frequencyUncertain: true } };
+  ok(
+    'no payment schedule forecast if cadence is unknown',
+    ask('When do I stop paying EI?', uncertain).includes('Forecast date unavailable'),
+  );
+
+  for (const [question, expected] of [
+    ['How much overtime have I earned this year?', en.money(2349.4)],
+    ['Combien de temps supplémentaire depuis janvier?', fr.money(2349.4)],
+    ['How many OT hours YTD?', '54 h'],
+    ['Combien d’heures de temps double cette année?', '8 h'],
+    ['How much double time since January?', en.money(445.6)],
+    ['How much time and a half since January?', en.money(1903.8)],
+    ['How much have I made in regular hours year to date?', en.money(40921.68)],
+    ['How much sick pay have I earned this year?', en.money(445.6)],
+    ['How much overtime did I get?', en.money(2349.4)],
+  ])
+    ok('one complete YTD snapshot for ' + question, ask(question, older, base).includes(expected));
+  ok(
+    'explicit request for a different year requires the right snapshot',
+    ask('How much overtime have I worked in 2025?', base).includes('requested year'),
+  );
+  ok('an inactive line is labeled as prior earnings', ask('How much did I get for sick pay?', base).includes(en.money(445.6)));
+  for (const question of ['T4 box 1', 'T4 box 17AA', 'What is in box A on my T4?', 'Box 14 on my RL-1', 'T4 box 50'])
+    ok('exact form and ID required for ' + question, ask(question, base).includes('unsupported') && !ask(question, base).includes('$'));
+  ok(
+    'supported box 17A with no estimate points to Year rather than box 17',
+    /no estimate.*\nSee Year/.test(ask('T4 box 17A', older)) && !ask('T4 box 17A', older).includes('$'),
+  );
+  ok('bare box code also stays scoped', ask('RL-1 B.B', base).includes('no estimate'));
+  ok('exact box 17 stays available', ask('T4 box 17', base).includes('T4 box 17 ('));
+  ok(
+    'French lookup of RL-1 box B.A stays on the provincial form',
+    /B\.A/.test(ask('Quel est le montant de la case B.A de mon relevé 1?', base)),
+  );
+  const withBackPay = await read(
+    makePayslip({
+      rows: () => [
+        ['Heures régulières', 40, 30, 40],
+        ['Heures régulières', 16, 0.75, 16, null, { from: '2026-05-03', to: '2026-05-09', raw: '05/03/2026 - 05/09/2026' }],
+      ],
+    }),
+  );
+  for (const [L, question] of [
+    [en, 'How many regular hours did I work?'],
+    [fr, 'Combien d’heures régulières?'],
+  ]) {
+    const result = ask(question, withBackPay);
+    ok(
+      'past hours separated from this period in ' + L.lang,
+      result.includes('40 h') && result.includes('16 h') && result.includes(L.money(12)) && !result.includes('56 h'),
+    );
+  }
 }
