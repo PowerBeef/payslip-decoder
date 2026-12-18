@@ -1,7 +1,7 @@
 /* Cache the application shell and its own assets only. User documents stay out of Cache Storage. */
 const SCOPE = self.registration.scope;
 const PREFIX = 'payslip-decoder:' + SCOPE + ':';
-const VERSION = PREFIX + 'a4130edeb930';
+const VERSION = PREFIX + '06926d76f6cf';
 const CORE = ["./","./index.html","./manifest.en.webmanifest","./manifest.fr.webmanifest","./icons/apple-touch-icon.png","./icons/favicon-32.png","./icons/icon-192.png","./icons/icon-512.png","./icons/maskable-192.png","./icons/maskable-512.png","./vendor/pdfjs-6.5.438/pdf.min.mjs","./vendor/pdfjs-6.5.438/pdf.worker.min.mjs"];
 const page = (url) => url === SCOPE || url === SCOPE + 'index.html';
 const assets = new Set(CORE.map((path) => new URL(path, SCOPE).href).filter((url) => !page(url)));

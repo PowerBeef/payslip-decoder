@@ -425,7 +425,8 @@
       const codes = (r.desc.match(/\(([^)]*)\)\s*$/) || [])[1];
       const base = r.desc.replace(/\s*\([^)]*\)\s*$/, '').trim();
       const truncated = /\([^)]*$|-$/.test(r.desc);
-      const current = !!(v.amount || v.hours);
+      // Only a row with both current fields blank is YTD-only. A printed zero is still a current value.
+      const current = v.amount != null || v.hours != null;
       const retro = cat === 'retro' || !!(r.dates && H.periodStart && r.dates.to < H.periodStart);
       return {
         retro,
@@ -563,31 +564,30 @@
     );
 
     /* ---- money split (where the gross went) ---- */
-    const incomeTax = sum(A.taxes.filter((t) => INCOME_TAX.includes(t.kind)).map((t) => t.amount));
-    const govPlans = sum(A.taxes.filter((t) => !INCOME_TAX.includes(t.kind)).map((t) => t.amount));
-    const pensionUnion = sum(A.deductions.filter((d) => ['pension', 'union', 'rrsp', 'ftq'].includes(d.kind)).map((d) => d.amount));
-    const benefitsOther = sum(A.deductions.filter((d) => !['pension', 'union', 'rrsp', 'ftq'].includes(d.kind)).map((d) => d.amount));
-    A.split = [
-      { id: 'net', amount: S.net },
-      { id: 'incomeTax', amount: incomeTax },
-      { id: 'gov', amount: govPlans },
-      { id: 'pensionUnion', amount: pensionUnion },
-      { id: 'benefitsOther', amount: benefitsOther },
-    ];
-    const ytdIncomeTax = sum(A.taxes.filter((t) => INCOME_TAX.includes(t.kind)).map((t) => t.ytd));
-    A.splitYtd = [
-      { id: 'net', amount: S.netYtd },
-      { id: 'incomeTax', amount: ytdIncomeTax },
-      { id: 'gov', amount: r2(A.taxesTotal.ytd - ytdIncomeTax) },
-      {
-        id: 'pensionUnion',
-        amount: sum(A.deductions.filter((d) => ['pension', 'union', 'rrsp', 'ftq'].includes(d.kind)).map((d) => d.ytd)),
-      },
-      {
-        id: 'benefitsOther',
-        amount: sum(A.deductions.filter((d) => !['pension', 'union', 'rrsp', 'ftq'].includes(d.kind)).map((d) => d.ytd)),
-      },
-    ];
+    // A missing field invalidates its own category only. Zero remains a valid printed amount.
+    const isIncomeTax = (row) => INCOME_TAX.includes(row.kind);
+    const isPensionUnion = (row) => ['pension', 'union', 'rrsp', 'ftq'].includes(row.kind);
+    const split = (field, net) => {
+      const part = (id, rows) => ({
+        id,
+        amount: rows.every((x) => Number.isFinite(x[field])) ? sum(rows.map((x) => x[field])) : null,
+      });
+      return [
+        { id: 'net', amount: net },
+        part('incomeTax', A.taxes.filter(isIncomeTax)),
+        part(
+          'gov',
+          A.taxes.filter((t) => !isIncomeTax(t)),
+        ),
+        part('pensionUnion', A.deductions.filter(isPensionUnion)),
+        part(
+          'benefitsOther',
+          A.deductions.filter((d) => !isPensionUnion(d)),
+        ),
+      ];
+    };
+    A.split = split('amount', S.net);
+    A.splitYtd = split('ytd', S.netYtd);
 
     /* ---- ledger: every dollar from gross to net ---- */
     const order = ['fedTax', 'qcTax', 'provTax', 'qpp', 'qpp2', 'cpp', 'cpp2', 'ei', 'qpip', 'otherTax'];
@@ -790,6 +790,8 @@
         section: sec.dedGroups[i],
         col: otherCols.find((c) => key(c.label) === key(g.title)) || otherCols[i],
         totals: { current: g.sum, ytd: g.sumYtd },
+        missing: g.rows.some((r) => r.amount == null),
+        missingYtd: g.rows.some((r) => r.ytd == null),
         name: () => g.title,
       })),
     ];
@@ -1398,7 +1400,7 @@
           else chk(issue);
         }
       }
-      t.pctOfGross = S.gross ? (t.amount || 0) / S.gross : null;
+      t.pctOfGross = S.gross && t.amount != null ? t.amount / S.gross : null;
       t.expected = t.excess ? null : (A.govChecks[t.kind]?.expected ?? null);
     });
     /* when each yearly maximum will be reached at this pace */

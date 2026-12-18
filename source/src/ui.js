@@ -49,7 +49,7 @@
     welcomed: false,
     helpMode: null,
     chat: [],
-    pendingAsk: null, // assistant questions and answers: kept in memory only, never stored
+    pendingAsk: null, // one file picker request, never stored
   };
   // Stable, session-local references. Never use an amount, account or date as an identity.
   let nextRecord = 1;
@@ -273,9 +273,9 @@
   const card = (id, title, body, { intro = '', aside = '', cls = '' } = {}) =>
     `<section class="card ${cls}" id="${id}" aria-labelledby="${id}-h"><div class="card-h"><h2 id="${id}-h">${esc(title)}</h2>${aside ? `<div class="card-a">${aside}</div>` : ''}</div>${intro ? `<p class="card-i">${intro}</p>` : ''}${body}</section>`;
   const chip = (txt, cls = '', icon = '') => `<span class="chip ${cls}">${icon}${esc(txt)}</span>`;
-  function li({ name, orig, calc, expl, amt, sub, chips = '', cls = '', extra = '' }) {
+  function li({ id, name, orig, calc, expl, amt, sub, chips = '', cls = '', extra = '' }) {
     const o = [orig ? `<span class="o">${esc(orig)}</span>` : '', calc ? `<span class="c">${esc(calc)}</span>` : ''].join('');
-    return `<div class="li ${cls}"><div class="li-m"><div class="li-n">${esc(name)}</div>${o ? `<div class="li-o">${o}</div>` : ''}${expl ? `<p class="li-x">${esc(expl)}</p>` : ''}${extra}${chips ? `<div class="chips">${chips}</div>` : ''}</div><div class="li-a"><b>${esc(amt)}</b>${sub ? `<small>${esc(sub)}</small>` : ''}</div></div>`;
+    return `<div${id ? ` id="${esc(id)}"` : ''} class="li ${cls}"><div class="li-m"><div class="li-n">${esc(name)}</div>${o ? `<div class="li-o">${o}</div>` : ''}${expl ? `<p class="li-x">${esc(expl)}</p>` : ''}${extra}${chips ? `<div class="chips">${chips}</div>` : ''}</div><div class="li-a"><b>${esc(amt)}</b>${sub ? `<small>${esc(sub)}</small>` : ''}</div></div>`;
   }
   const meter = (pct, cls = '') =>
     `<div class="meter ${cls}" role="presentation"><i style="width:${Math.max(0, Math.min(100, pct)).toFixed(1)}%"></i></div>`;
@@ -436,7 +436,12 @@
       g = S.gross;
     const parts = A.split.filter((x) => x.amount > 0);
     // A partial or negative split can't safely be charted as a whole pay.
-    const consistent = S.net != null && g > 0 && parts.length && Math.abs(sum(parts.map((x) => x.amount)) - g) <= 0.02;
+    const consistent =
+      S.net != null &&
+      g > 0 &&
+      A.split.every((x) => x.amount != null && x.amount >= 0) &&
+      parts.length &&
+      Math.abs(sum(parts.map((x) => x.amount)) - g) <= 0.02;
     const withheld = S.net == null || g == null ? null : r2(g - S.net);
     return `<section class="card where" id="p-where" aria-labelledby="where-h">
       <h2 id="where-h">${esc(s.breakdown)}</h2>
@@ -448,6 +453,15 @@
           : ''
       }
     </section>`;
+  }
+  // Avoid combining an unreadable contribution with a known amount as if it were zero.
+  function pensionTotals(A) {
+    const employee = A.deductions.filter((d) => d.kind === 'pension');
+    const employer = A.employer.filter((d) => d.kind === 'erPension');
+    if (!employee.length || !employer.length) return null;
+    const rows = [...employee, ...employer];
+    if (rows.some((x) => x.amount == null || x.ytd == null)) return null;
+    return { employee: sum(employee.map((x) => x.amount)), employer: sum(employer.map((x) => x.amount)), ytd: sum(rows.map((x) => x.ytd)) };
   }
   /* most specific to this pay first: back pay, overtime, holiday pay, a higher rate, then yearly and general facts */
   function insights(A, L) {
@@ -514,15 +528,14 @@
         text: s.ins.maxSoon(L.money(P[soon].perPay)),
         go: 'year',
       });
-    const pe = A.deductions.find((d) => d.kind === 'pension' && d.amount);
-    const er = A.employer.find((e) => e.kind === 'erPension');
-    if (pe)
+    const pension = pensionTotals(A);
+    if (pension?.employee)
       out.push({
         tone: 'neutral',
         icon: I.piggy,
-        title: s.ins.pensionT(L.money(pe.amount + (er ? er.amount || 0 : 0))),
-        text: s.ins.pension(L.money(pe.amount), L.money(er ? er.amount : 0), L.money((pe.ytd || 0) + (er ? er.ytd || 0 : 0))),
-        go: 'pay:c-ded0',
+        title: s.ins.pensionT(L.money(pension.employee + pension.employer)),
+        text: s.ins.pension(L.money(pension.employee), L.money(pension.employer), L.money(pension.ytd)),
+        go: PD.Ask.deductionTarget(A, 'pension'),
       });
     const main = (A.rateMatches || []).find((r) => r.hit && r.rate === A.mainRate);
     if (main && A.agreement && PD.scaleFor(A.agreement, A.meta.periodStart || A.meta.payDate))
@@ -703,9 +716,10 @@
         const label = c && c.outcome === 'verified' ? s.matchesFormula : c && checkLabel(c, L);
         const expected = c?.outcome === 'different' && t.expected != null ? ` · ${s.expected} ${L.money(t.expected)}` : '';
         const chips = c ? chip(label + expected, c.status === 'okish' ? 'info' : c.status, stIcon(c.status)) : '';
-        const extra = t.annualMax
-          ? `<div class="mx">${meter(t.maxPct * 100, 'm-gov')}<span>${esc(t.excess ? s.aboveMax(L.money(t.excess)) : t.maxReached ? s.maxReached : s.ofMax(L.pct(t.maxPct * 100, 0), L.money(t.annualMax)))}</span></div>`
-          : '';
+        const extra =
+          t.annualMax && t.maxPct != null
+            ? `<div class="mx">${meter(t.maxPct * 100, 'm-gov')}<span>${esc(t.excess ? s.aboveMax(L.money(t.excess)) : t.maxReached ? s.maxReached : s.ofMax(L.pct(t.maxPct * 100, 0), L.money(t.annualMax)))}</span></div>`
+            : '';
         return li({
           name: L.kind(t.kind),
           orig: t.desc,
@@ -728,8 +742,8 @@
         fold(
           'c-ded' + i,
           esc(g.pretax ? s.h.preTax : s.h.postTax),
-          esc(L.money(g.sum)),
-          `<p class="card-i">${esc(g.title)}</p><div class="lis">${g.rows.map((d) => li({ name: L.kind(dk(d.kind)), orig: d.desc, expl: L.expl(dk(d.kind)), amt: d.amount ? L.money(d.amount) : '—', sub: d.amount ? '' : s.nothingThisPay })).join('')}</div>`,
+          esc(L.money(g.rows.every((d) => d.amount != null) ? g.sum : null)),
+          `<p class="card-i">${esc(g.title)}</p><div class="lis">${g.rows.map((d, j) => li({ id: `c-ded${i}-row${j}`, name: L.kind(dk(d.kind)), orig: d.desc, expl: L.expl(dk(d.kind)), amt: L.money(d.amount), sub: d.amount === 0 ? s.nothingThisPay : '' })).join('')}</div>`,
         ),
       );
     return cards.join('');
@@ -737,12 +751,10 @@
   function employerCard(A, L) {
     const s = L.s;
     if (!A.employer.length) return '';
-    const pe = A.deductions.find((d) => d.kind === 'pension'),
-      er = A.employer.find((e) => e.kind === 'erPension');
-    const note =
-      pe && er
-        ? `<p class="note">${esc(s.pensionTotal(L.money((pe.amount || 0) + (er.amount || 0)), L.money((pe.ytd || 0) + (er.ytd || 0))))}</p>`
-        : '';
+    const pension = pensionTotals(A);
+    const note = pension
+      ? `<p class="note">${esc(s.pensionTotal(L.money(pension.employee + pension.employer), L.money(pension.ytd)))}</p>`
+      : '';
     return fold(
       'c-employer',
       esc(s.h.employer),
@@ -980,8 +992,8 @@
       </section>`;
 
     // Only draw a proportional split when the lines actually account for the total.
-    const parts = A.splitYtd.filter((x) => x.amount != null && x.amount !== 0);
-    const balanced = canSplit && parts.every((x) => x.amount > 0) && sum(parts.map((x) => x.amount)) === g;
+    const parts = A.splitYtd.filter((x) => x.amount !== 0);
+    const balanced = canSplit && A.splitYtd.every((x) => x.amount != null && x.amount >= 0) && sum(parts.map((x) => x.amount)) === g;
     const split =
       withheld != null && parts.length
         ? fold(
@@ -1127,11 +1139,31 @@
   }
 
   /* ---------- ask: the assistant runs on this device; questions and answers stay in memory ---------- */
-  const askCtx = () => ({
+  let nextTurn = 1;
+  let previousAsk = null;
+  let askRevision = 0;
+  // A question waiting for a document belongs to one picker action. Changing the
+  // conversation also invalidates a read that may still be waiting for PDF.js.
+  function cancelResume() {
+    state.pendingAsk = null;
+    askRevision++;
+  }
+  function clearAskContext() {
+    cancelResume();
+    previousAsk = null;
+  }
+  function selectRecord(index) {
+    if (index !== state.cur) clearAskContext();
+    state.cur = index;
+  }
+  const askCtx = (r, pair) => ({
     recs: state.slips.length ? state.slips : [state.sample],
     cur: state.slips.length ? state.cur : 0,
     makeL,
     lang: state.lang,
+    previous: !pair && previousAsk?.record === r && previousAsk.analysis === r.A ? previousAsk.context : undefined,
+    pair,
+    starters: (lang) => starters(makeL(lang, r.A.agreement, r.A.meta.year)),
   });
   function answerHtml(a) {
     const out = [];
@@ -1160,7 +1192,8 @@
     return `<article class="qa" lang="${a.lang}" data-record="${x.record.id ?? 0}">
       <h3 class="q" tabindex="-1"><span class="sr">${esc(k.you)} </span><span class="q-t">${esc(x.q)}</span>${when}</h3>
       <div class="a">${answerHtml(a)}
-        ${a.open ? `<button class="btn primary a-open" data-act="open" data-then="${esc(x.q)}">${I.upload}<span>${esc(k.openSecond)}</span></button>` : ''}
+        ${a.open ? `<button class="btn primary a-open" data-act="open" data-then="${x.id}">${I.upload}<span>${esc(k.openSecond)}</span></button>` : ''}
+        ${x.choices?.length ? `<div class="qchips">${x.choices.map((choice) => `<button class="qchip" data-act="choose-pair" data-then="${x.id}" data-choice="${choice.id}"><span>${esc(recordLabel(choice, L))}</span>${I.arrow}</button>`).join('')}</div>` : ''}
         ${a.links.length ? `<div class="a-go">${a.links.map(([t, g]) => `<button class="link" data-go="${esc(g)}">${esc(t)}${I.chev}</button>`).join('')}</div>` : ''}
         ${a.chips.length ? `<div class="qchips">${a.chips.map(questionRow).join('')}</div>` : ''}
       </div></article>`;
@@ -1172,8 +1205,32 @@
       <div id="ask-log" aria-live="polite" aria-relevant="additions">${messages.map((x) => qaHtml(x, L)).join('')}</div>`;
   }
   function starters(L) {
-    const k = L.s.ask;
-    return state.slips.some((r) => r !== rec() && related(r, rec())) ? [k.starterCompare, ...k.starters.slice(0, 5)] : k.starters;
+    const k = L.s.ask,
+      fr = L.lang === 'fr';
+    const r = rec(),
+      A = r.A;
+    const canCompare = A.meta.payDate && state.slips.some((x) => x !== r && x.A.meta.payDate && related(x, r));
+    const [net, sick, split, ei, qpip, holiday] = k.starters;
+    return [
+      canCompare && k.starterCompare,
+      A.summary.net != null && net,
+      A.timeOff?.sick && (A.timeOff.sick.of ? sick : fr ? 'Quel est le solde de mes heures de maladie?' : 'What is my sick leave balance?'),
+      A.summary.net != null && split,
+      A.province === 'QC' &&
+        A.taxes.some(
+          (t) => t.kind === 'ei' && t.annualMax && (t.maxReached || t.excess || (!A.meta.frequencyUncertain && A.projections?.ei)),
+        ) &&
+        ei,
+      A.taxes.some((t) => t.kind === 'qpip') && qpip,
+      A.agreement?.holidays && holiday,
+      fr ? 'Ma paie est-elle correcte?' : 'Is my pay correct?',
+      fr ? 'Quelle est ma paie brute?' : 'What is my gross pay?',
+      A.mainRate && (fr ? 'Quel est mon taux horaire?' : 'What is my hourly rate?'),
+      A.meta.periodStart && A.meta.periodEnd && (fr ? 'Quelle période couvre cette paie?' : 'Which dates does this payslip cover?'),
+      fr ? 'C’est quoi le cumul annuel?' : 'What does year to date mean?',
+    ]
+      .filter(Boolean)
+      .slice(0, 6);
   }
   function vAsk(A, L) {
     const s = L.s,
@@ -1206,19 +1263,22 @@
     <div class="ask-log">${askLog(L)}</div>`;
   }
   /* ask a question: the newest answer goes on top, right under the box */
-  function ask(q) {
+  function ask(q, pair) {
     q = String(q || '')
       .trim()
       .slice(0, 240);
     const r = rec();
     if (!q || !r || !PD.Ask) return;
+    cancelResume();
     let a;
     try {
-      a = PD.Ask.answer(q, askCtx());
+      a = PD.Ask.answer(q, askCtx(r, pair));
+      if (a.record && a.record !== r && (!state.slips.includes(a.record) || !related(a.record, r))) throw new Error('Unrelated answer');
     } catch {
-      a = { lang: state.lang, paras: [makeL(state.lang).s.ask.unsure], links: [], chips: makeL(state.lang).s.ask.starters.slice(0, 4) };
+      a = { lang: state.lang, paras: [makeL(state.lang).s.ask.unsure], links: [], chips: starters(makeL(state.lang)).slice(0, 4) };
     }
-    state.chat.unshift({ q, a, record: r });
+    previousAsk = a.context ? { record: r, analysis: r.A, context: a.context } : null;
+    state.chat.unshift({ id: nextTurn++, q, a, record: a.record || r });
     if (state.chat.length > 30) state.chat.length = 30;
     if (state.view !== 'ask') {
       go('ask');
@@ -1276,7 +1336,7 @@
       if (qa) {
         const index = state.slips.findIndex((r) => r.id === Number(qa.dataset.record));
         if (index >= 0 && state.cur !== index) {
-          state.cur = index;
+          selectRecord(index);
           render();
         }
       }
@@ -1284,6 +1344,7 @@
       if (e.detail === 0) $('#ask-log .qa .q')?.focus({ preventScroll: true });
       return;
     }
+    clearAskContext();
     state.chat = state.chat.filter((x) => !related(x.record, rec()));
     const log = $('#ask-log');
     if (log) {
@@ -1817,6 +1878,8 @@
   function render() {
     hideTip();
     const r = rec();
+    cancelResume();
+    if (previousAsk && (previousAsk.record !== r || previousAsk.analysis !== r?.A)) previousAsk = null;
     if (readingForms && (r !== readingForms.record || readingForms.analysis !== r?.A || state.view !== 'year')) cancelFormRead();
     const L = makeL(state.lang, r && r.A.agreement, r && r.A.meta.year);
     document.documentElement.lang = state.lang;
@@ -2187,7 +2250,7 @@
       const qa = t.closest('.qa, .history-open');
       if (qa) {
         const index = state.slips.findIndex((r) => r.id === Number(qa.dataset.record));
-        if (index >= 0) state.cur = index;
+        if (index >= 0) selectRecord(index);
       }
       go(t.dataset.go);
       return;
@@ -2220,8 +2283,33 @@
     }
     const a = t.dataset.act;
     if (a === 'leave-demo') return closeExample();
-    if (a === 'open') {
-      state.pendingAsk = t.dataset.then || null;
+    if (a === 'open' || a === 'choose-pair') {
+      if (state.loading) return;
+      clearAskContext();
+      if (t.dataset.then) {
+        // A button in a historical answer belongs to that payment, even
+        // when another payment for the same person is now selected.
+        const turn = visibleChat().find((x) => x.id === Number(t.dataset.then));
+        if (!turn || state.view !== 'ask') return;
+        const source = turn.record;
+        if (source !== rec()) {
+          const index = state.slips.indexOf(source);
+          if (index < 0) return;
+          selectRecord(index);
+          render();
+        }
+        if (a === 'choose-pair') {
+          const chosen = turn.choices?.find((x) => x.id === Number(t.dataset.choice));
+          if (!chosen || !state.slips.includes(chosen) || !related(chosen, source)) return;
+          state.chat = state.chat.filter((x) => x !== turn);
+          render();
+          ask(turn.q, [source, chosen]);
+          $('#ask-log .qa .q')?.focus({ preventScroll: true });
+          return;
+        }
+        if (!turn.a.open) return;
+        state.pendingAsk = { turn, analysis: source.A };
+      }
       closeMenu();
       closeHelp();
       closeAlert();
@@ -2270,6 +2358,7 @@
       toast(PD.STR[state.lang].compareForms.removed);
     } else if (a === 'end-session') {
       cancelFormRead();
+      clearAskContext();
       // Drop all in-memory state, including PDF reader workers, the agreement and the chat.
       closeMenu();
       location.reload();
@@ -2330,7 +2419,7 @@
       return;
     }
     if (e.target.matches('[data-act="slip"]')) {
-      state.cur = +e.target.value;
+      selectRecord(+e.target.value);
       state.anim = 'soft';
       render();
       $('[data-act="slip"]')?.focus({ preventScroll: true });
@@ -2339,6 +2428,7 @@
   });
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
+      if (state.pendingAsk || state.loading) clearAskContext();
       closeMenu(true);
       hideTip();
       closeHelp();
@@ -2537,10 +2627,40 @@
   const isPdf = (f) => /pdf$/i.test(f.type) || /\.pdf$/i.test(f.name);
   const isPicture = (f) => /^image\//i.test(f.type) || /\.(png|jpe?g|heic|heif|webp|gif|bmp|tiff?)$/i.test(f.name);
   function sortRecords(selected) {
+    clearAskContext();
     state.slips.sort((a, b) => String(a.A.meta.payDate || '').localeCompare(String(b.A.meta.payDate || '')) || a.id - b.id);
     state.cur = selected ? state.slips.indexOf(selected) : state.slips.length - 1;
   }
-  async function handleFiles(files) {
+  function comparisonPair({ turn, analysis }, opened) {
+    const source = turn.record;
+    if (source.sample) {
+      // A demo has no real identity. Never mix the example and a real record.
+      return opened.length === 2 && related(opened[0], opened[1]) ? opened : null;
+    }
+    if (rec() !== source || source.A !== analysis || !state.chat.includes(turn)) return null;
+    const matches = opened.filter((r) => related(source, r));
+    state.chat = state.chat.filter((x) => x !== turn);
+    if (matches.length === 1) return [source, matches[0]];
+
+    // Keep the question with its original employee. Only offer payments
+    // from this import, identified by their session-local record IDs.
+    const lang = turn.a.lang;
+    const fr = lang === 'fr';
+    const choose = fr ? 'Quel talon voulez-vous comparer à celui-ci?' : 'Which payslip do you want to compare with this one?';
+    const unmatched = fr
+      ? 'Je n’ai pas pu confirmer que le nom, le numéro d’employé et l’employeur correspondent. Ouvrez un autre talon.'
+      : 'I couldn’t confirm a match for the name, employee ID and employer. Open another payslip.';
+    turn.choices = matches;
+    turn.a = { lang, intent: 'compare', paras: [matches.length ? choose : unmatched], open: !matches.length, links: [], chips: [] };
+    state.chat.unshift(turn);
+    return null;
+  }
+  async function handleFiles(files, request = null) {
+    // Only a change event from the picker that started a comparison can
+    // resume it. Drops and all other imports forget a cancelled request.
+    const pending = request === state.pendingAsk ? request : null;
+    clearAskContext();
+    if (state.loading || !files?.length) return;
     const all = Array.from(files);
     const pdfs = all.filter(isPdf);
     const L0 = makeL(state.lang);
@@ -2553,6 +2673,7 @@
       leaveDemo();
       render();
     } else toast(L0.s.reading);
+    const revision = askRevision;
     let pdfjs;
     try {
       pdfjs = await loadPdfjs();
@@ -2584,7 +2705,8 @@
         // one file can hold several payslips: each is opened on its own, with its own pages
         for (const nums of PD.splitPayslips(pages)) {
           // Distinct documents and revisions always remain available. Only an identical file and page set is reused.
-          const duplicate = state.slips.find((r) => identicalPages(r, buf, nums));
+          const samePages = (r) => identicalPages(r, buf, nums);
+          const duplicate = state.slips.some(samePages) || opened.some(samePages);
           if (duplicate) {
             duplicates++;
             ok++;
@@ -2600,7 +2722,6 @@
             record.datePages = selected;
             record.dateChoices = parsed.header.dateChoices;
           }
-          state.slips.push(record);
           opened.push(record);
           ok++;
         }
@@ -2611,11 +2732,16 @@
     }
     state.loading = false;
     if (!opened.length) {
-      state.pendingAsk = null;
       if (errors.length) return setErrs(errors);
       return toast(L0.s.alreadyOpen(duplicates));
     }
-    sortRecords(opened.find((r) => !r.A.meta.payDate) || (opened.length === 1 && !state.pendingAsk ? opened[0] : null));
+    const turn = pending?.turn;
+    // Preserve the reader's selection even if they changed it during a read.
+    const selected =
+      turn && !turn.record.sample ? rec() : opened.find((r) => !r.A.meta.payDate) || (opened.length === 1 ? opened[0] : null);
+    const pair = pending && revision === askRevision && state.view === 'ask' && !errors.length ? comparisonPair(pending, opened) : null;
+    state.slips.push(...opened);
+    sortRecords(selected);
     if (state.view === 'guide') state.view = 'pay';
     if (location.hash.slice(1) !== state.view) {
       try {
@@ -2628,10 +2754,8 @@
     state.anim = 'full';
     render();
     startView();
-    // the assistant asked for a second payslip to compare: answer now that it is open
-    const pend = state.pendingAsk;
-    state.pendingAsk = null;
-    if (pend && state.slips.length > 1 && state.view === 'ask') ask(pend);
+    if (pair) ask(turn.q, pair);
+    if (pair || turn?.choices) $('#ask-log .qa .q')?.focus({ preventScroll: true });
     if (errors.length) alertFor(errors);
     else toast([L0.s.opened(opened.length), duplicates ? L0.s.alreadyOpen(duplicates) : ''].filter(Boolean).join(' · '));
   }
@@ -2669,6 +2793,7 @@
   /* reading a file from the example goes back to the welcome screen, where progress and errors are shown */
   function leaveDemo() {
     if (!state.demo) return;
+    clearAskContext();
     state.demo = false;
     state.chat = [];
     if (location.hash === '#demo') {
@@ -2751,7 +2876,7 @@
     e.preventDefault();
     dragDepth = 0;
     ov().hidden = true;
-    if (e.dataTransfer && e.dataTransfer.files.length) handleFiles(e.dataTransfer.files);
+    handleFiles(e.dataTransfer?.files);
   });
 
   /* ---------- boot ---------- */
@@ -2772,8 +2897,9 @@
       e.target.value = '';
       compareForms(files);
     });
+    $('#file').addEventListener('cancel', clearAskContext);
     $('#file').addEventListener('change', (e) => {
-      handleFiles(e.target.files);
+      handleFiles(e.target.files, state.pendingAsk);
       e.target.value = '';
     });
     $('#dropov').innerHTML = `<div>${I.upload}<p></p></div>`;

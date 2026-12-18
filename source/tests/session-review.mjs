@@ -6,7 +6,7 @@ import os from 'node:os';
 import { createServer } from 'node:http';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import puppeteer from 'puppeteer-core';
-import { fixtures, addTestPack } from './fixtures.mjs';
+import { fixtures, addTestPack, VARIANTS, makePayslip, payslipPdf } from './fixtures.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const site = path.join(root, 'dist/pages');
@@ -116,6 +116,236 @@ try {
   await page.focus('.rail-acts ' + end);
   await Promise.all([page.waitForNavigation(), page.keyboard.press('Enter')]);
   await verifyCleared('Visible desktop action clears the entire session');
+
+  // Shared devices: a second-file action must be scoped to its question and
+  // an explicitly chosen record, even when the latest pay belongs to someone else.
+  const otherEmployee = async (variant) => {
+    const p = makePayslip(VARIANTS[variant]());
+    Object.assign(p.header, { name: 'Taylor Example', employeeId: '00999999' });
+    const file = path.join(tmp, 'other-' + variant + '.pdf');
+    fs.writeFileSync(file, await payslipPdf(p));
+    return file;
+  };
+  const older = await otherEmployee('y52');
+  const newer = await otherEmployee('week3');
+  const waitForCount = (n) => page.waitForFunction((n) => !PDUI.state.loading && PDUI.state.slips.length === n, {}, n);
+  const compare = async (...files) => {
+    await page.reload();
+    await (await page.$('#file')).uploadFile(...files);
+    await waitForCount(files.length);
+    if (files.length > 1) await page.select('[data-act=slip]', '0');
+    await page.evaluate(() => {
+      PDUI.state.lang = 'en';
+      PDUI.go('ask');
+      PDUI.render();
+      // Observe identity at the UI/engine boundary without substituting an answer.
+      const answer = PD.Ask.answer;
+      window.pairs = [];
+      window.contexts = [];
+      PD.Ask.answer = (q, ctx) => {
+        if (ctx.pair) pairs.push(ctx.pair.map((r) => PDUI.state.slips.indexOf(r)));
+        contexts.push(ctx.previous);
+        return answer(q, ctx);
+      };
+      PDUI.ask('Compare my payslips');
+    });
+  };
+  const secondFile = async () => {
+    const [chooser] = await Promise.all([page.waitForFileChooser(), page.click('.qa .a-open')]);
+    return chooser;
+  };
+  await compare(older, F.payslip);
+  await (await secondFile()).accept([F.week3]);
+  await waitForCount(3);
+  ok(
+    'An unrelated import keeps the origin selected and asks for a matching file',
+    await page.evaluate(() => {
+      const { slips, cur, chat, pendingAsk } = PDUI.state;
+      return (
+        cur === 0 &&
+        !pendingAsk &&
+        !pairs.length &&
+        chat.length === 1 &&
+        chat[0].record === slips[0] &&
+        chat[0].a.open &&
+        !document.querySelector('.qa li')
+      );
+    }),
+  );
+  // A cancelled chooser in browsers without a cancel event must not
+  // leave a question active after switching to another person and back.
+  await (await secondFile()).cancel();
+  await page.select('[data-act=slip]', '2');
+  await page.select('[data-act=slip]', '0');
+  ok('Switching employees cancels an unfinished comparison', await page.evaluate(() => !PDUI.state.pendingAsk));
+  await (await secondFile()).accept([newer]);
+  await waitForCount(4);
+  ok(
+    'A matching import compares only the origin and the explicit new record',
+    await page.evaluate(() => {
+      const { slips, cur, chat, pendingAsk } = PDUI.state;
+      return (
+        cur === 0 &&
+        !pendingAsk &&
+        pairs.length === 1 &&
+        pairs[0][0] === 0 &&
+        slips[pairs[0][1]].A.meta.name === 'Taylor Example' &&
+        pairs[0][1] !== 0 &&
+        chat.length === 1 &&
+        chat[0].record.A.meta.name === 'Taylor Example' &&
+        !document.querySelector('.a-open') &&
+        !!document.querySelector('.qa li')
+      );
+    }),
+  );
+  await page.select('[data-act=slip]', '3');
+  ok('The other employee cannot see that conversation', await page.evaluate(() => !document.querySelector('.qa')));
+  await compare(F.y52);
+  await (await secondFile()).accept([F.week3, F.payslip]);
+  await waitForCount(3);
+  ok(
+    'Multiple matching imports ask for a choice first',
+    await page.evaluate(() => !pairs.length && document.querySelectorAll('[data-act=choose-pair]').length === 2),
+  );
+  await page.focus('[data-act=choose-pair]:last-child');
+  await page.keyboard.press('Enter');
+  ok(
+    'Keyboard choice sends exactly the chosen payment and refocuses the answer',
+    await page.evaluate(
+      () =>
+        pairs.length === 1 &&
+        pairs[0].join() === '0,2' &&
+        document.activeElement.matches('.qa .q') &&
+        !document.querySelector('[data-act=choose-pair]'),
+    ),
+  );
+
+  await compare(F.payslip);
+  await (await secondFile()).cancel();
+  // Puppeteer intercepts the chooser without dispatching the native cancel event.
+  await page.$eval('#file', (input) => input.dispatchEvent(new Event('cancel')));
+  ok('Cancelling the native picker forgets the comparison', await page.evaluate(() => !PDUI.state.pendingAsk));
+  await (await secondFile()).accept([F.text]);
+  await page.waitForSelector('#alert:not([hidden])');
+  ok('An invalid file consumes the request', await page.evaluate(() => !PDUI.state.pendingAsk && !pairs.length));
+  await page.keyboard.press('Escape');
+  await page.waitForSelector('#alert[hidden]');
+  await (await secondFile()).accept([F.other]);
+  await page.waitForSelector('#alert:not([hidden])');
+  ok('An unreadable payslip consumes the request', await page.evaluate(() => !PDUI.state.pendingAsk && !pairs.length));
+  await page.keyboard.press('Escape');
+  await page.waitForSelector('#alert[hidden]');
+  await (await secondFile()).cancel();
+  await page.evaluate(
+    (bytes) => {
+      const dataTransfer = new DataTransfer();
+      dataTransfer.items.add(new File([new Uint8Array(bytes)], 'dropped.pdf', { type: 'application/pdf' }));
+      window.dispatchEvent(new DragEvent('drop', { dataTransfer }));
+    },
+    Array.from(fs.readFileSync(F.week3)),
+  );
+  await waitForCount(2);
+  ok(
+    'A later drop does not replay the question',
+    await page.evaluate(() => !PDUI.state.pendingAsk && !pairs.length && PDUI.state.chat.length === 1),
+  );
+
+  await compare(F.payslip);
+  await page.evaluate(() => {
+    const read = PD.extractPages;
+    PD.extractPages = async (...args) => {
+      await new Promise((resolve) => (window.resumeRead = resolve));
+      return read(...args);
+    };
+  });
+  await (await secondFile()).accept([F.week3]);
+  await page.waitForFunction(() => !!window.resumeRead);
+  await page.click('[data-act=ask-clear]');
+  await page.evaluate(() => window.resumeRead());
+  await waitForCount(2);
+  ok(
+    'Clearing questions while reading prevents a late reply',
+    await page.evaluate(() => !pairs.length && !PDUI.state.chat.length && !document.querySelector('.qa')),
+  );
+
+  ok(
+    'A follow-up keeps the subject and the referenced payment while the selection stays unchanged',
+    await page.evaluate(() => {
+      PDUI.ask('How much did I pay in union dues on my previous payslip?');
+      PDUI.ask('And year to date?');
+      const { slips, cur, chat } = PDUI.state;
+      const ytd = slips[0].A.deductions.find((d) => d.kind === 'union').ytd;
+      return (
+        cur === 1 &&
+        contexts.at(-1)?.line === 'union' &&
+        chat[0].record === slips[0] &&
+        chat[1].record === slips[0] &&
+        document.querySelector('.qa .a').textContent.includes(ytd.toFixed(2))
+      );
+    }),
+  );
+  await page.click('.qa:nth-child(2) .a-go [data-go]');
+  await page.waitForFunction(() => document.activeElement.matches('.li[id^="c-ded"]'));
+  ok('A link in a historical answer opens the referenced payment', await page.evaluate(() => PDUI.state.cur === 0));
+  await page.select('[data-act=slip]', '1');
+  ok(
+    'Switching back does not recover an older subject',
+    await page.evaluate(() => {
+      PDUI.ask('How about this year?');
+      return !contexts.at(-1) && !document.querySelector('.qa .a').textContent.includes('Union dues');
+    }),
+  );
+  await page.evaluate(() => PDUI.ask('How much do I pay in union dues?'));
+  await page.click('[data-act=ask-clear]');
+  ok(
+    'Clearing chat forgets its subject',
+    await page.evaluate(() => {
+      PDUI.ask('How about this year?');
+      return !contexts.at(-1);
+    }),
+  );
+  await page.evaluate(() => {
+    PDUI.ask('How much do I pay in union dues?');
+    PDUI.go('pay');
+  });
+  await page.select('[data-act=frequency]', '26');
+  ok(
+    'Recalculation clears previous answers and context',
+    await page.evaluate(() => {
+      if (PDUI.state.chat.length) return false;
+      PDUI.ask('How about this year?');
+      return !contexts.at(-1);
+    }),
+  );
+  await page.evaluate(() => {
+    PDUI.state.slips[PDUI.state.cur].A.dedGroups.reverse();
+    PDUI.ask('How much do I pay in life insurance?');
+  });
+  await page.focus('.qa .a-go [data-go]');
+  await page.keyboard.press('Enter');
+  await page.waitForFunction(() => document.activeElement.matches('.li[id^="c-ded"]'));
+  ok(
+    'Life insurance opens and focuses its specific deduction row',
+    await page.evaluate(
+      () => document.activeElement.closest('details').open && document.activeElement.textContent.includes('Assurance vie collective'),
+    ),
+  );
+
+  ok(
+    'Unknown and zero deductions remain distinct, even with reversed groups',
+    await page.evaluate(() => {
+      const A = PDUI.state.slips[PDUI.state.cur].A;
+      const rows = A.dedGroups.find((g) => g.pretax).rows;
+      rows[0].amount = null;
+      rows[1].amount = 0;
+      PDUI.render();
+      return (
+        document.querySelector('#c-ded0 summary b').textContent === '—' &&
+        document.querySelector('#c-ded0-row0 .li-a').textContent === '—' &&
+        document.querySelector('#c-ded0-row1 .li-a b').textContent === '$0.00'
+      );
+    }),
+  );
 
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   const origin = 'http://127.0.0.1:' + server.address().port;

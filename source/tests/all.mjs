@@ -54,6 +54,10 @@ const SUITES = [
   ['taxforms', 'tests/taxforms.mjs'],
   ['unlock', 'tests/unlock.mjs', real.length ? { PAYSLIP: real[0] } : {}],
   ['assistant', 'tests/assistant.mjs'],
+  ['ask-values', 'tests/assistant-values.mjs'],
+  ['ask-dates', 'tests/assistant-scope.mjs'],
+  ['ask-routes', 'tests/assistant-routing.mjs'],
+  ['ask-context', 'tests/assistant-context.mjs'],
   ['ui', 'tests/ui.mjs'],
   ['records', 'tests/records-review.mjs'],
   ['session', 'tests/session-review.mjs'],
@@ -112,7 +116,7 @@ const server = serve(path.join(ROOT, 'dist/pages'));
 const results = [];
 for (const [name, file, env] of SUITES) {
   if (skip.has(name) || !fs.existsSync(path.join(ROOT, file))) continue;
-  process.stdout.write(`${name.padEnd(11)}`);
+  process.stdout.write(`${name.padEnd(12)}`);
   const r = await run(name, file, env);
   console.log(
     `${r.failed ? 'FAILED' : 'ok    '}  ${String(r.pass).padStart(3)} passed${r.fail ? `, ${r.fail} failed` : ''}  (${r.secs} s)`,
