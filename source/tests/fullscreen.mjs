@@ -186,7 +186,10 @@ for (const [name, w, h, top, bottom] of PHONES) {
   ok('changing tab starts at the top', await page.evaluate(() => document.getElementById('main').scrollTop === 0));
   await page.click('a.tab[data-view="pay"]');
   await wait(700);
-  await page.click('.v-pay .subnav [data-scroll="c-taxes"]');
+  await page.click('.v-pay #c-taxes > summary');
+  ok('Tax line opens by touch', await page.$eval('#c-taxes', (el) => el.open));
+  await page.click('a.tab[data-view="ask"]');
+  await page.evaluate(() => window.PDUI.go('pay:c-taxes'));
   await wait(1200);
   const j = await page.evaluate(() => ({
     st: document.getElementById('main').scrollTop,
@@ -194,8 +197,11 @@ for (const [name, w, h, top, bottom] of PHONES) {
     bar: Math.round(document.querySelector('.bar').getBoundingClientRect().bottom),
   }));
   ok(
-    'jump bar scrolls the content to the section, just under the header',
-    j.st > 0 && j.top >= j.bar && j.top <= j.bar + 30,
+    'answer links open tax details just under the header and focus their label',
+    j.st > 0 &&
+      j.top >= j.bar &&
+      j.top <= j.bar + 30 &&
+      (await page.evaluate(() => document.activeElement.matches('#c-taxes[open] > summary'))),
     JSON.stringify(j),
   );
   await page.click('.example [data-act="pdfhelp"]').catch(() => {});

@@ -35,6 +35,7 @@
       menu: 'Menu',
       example: {
         badge: 'Example',
+        close: 'Close example',
         title: 'This is a made-up payslip.',
         text: 'Open your own Workday payslip PDF to see yours. It’s read on this device and never uploaded.',
         cta: 'Open your payslip',
@@ -92,6 +93,8 @@
       alreadyOpen: (n) => (n === 1 ? 'This payslip is already open' : `${n} payslips already open`),
       historyWorker: 'Open payslips for the same employee and employer.',
       priorHours: (h, v) => `The ${v} adjustment covers ${h} from a previous period. Those hours are excluded from the current hours.`,
+      breakdown: 'Pay breakdown',
+      lineDetails: 'Payslip details',
       tookHome: 'You took home',
       gross: 'Gross',
       withheld: 'Withheld',
@@ -597,12 +600,14 @@
       art: 'art.',
       disclaimer: 'Independent tool. Not affiliated with your employer, Workday or your union. Explains your payslip, doesn’t replace it.',
       welcome: {
-        title: 'Understand every line of your payslip',
-        lead: 'Open the PDF from Workday. Each code is translated into plain words, and each amount is checked against the math and government rates.',
+        title: 'Your pay,',
+        end: 'explained.',
+        tryDemo: 'Try an example',
+        lead: 'Open your Workday PDF to see your take-home pay, check for differences and understand each deduction.',
         open: 'Open your payslip',
         how: 'How to get the PDF',
         drop: 'Or drop the PDF anywhere on this page.',
-        privacy: 'Read on this device. Nothing is uploaded.',
+        privacy: 'Your PDF stays on this device.',
         stubTitle: 'Payslip',
         net: 'Net pay',
         rows: [
@@ -736,6 +741,7 @@
       menu: 'Menu',
       example: {
         badge: 'Exemple',
+        close: 'Fermer l’exemple',
         title: 'Ce talon de paie est fictif.',
         text: 'Ouvrez le PDF de votre propre talon Workday pour voir le vôtre. Il est lu sur cet appareil et n’est jamais téléversé.',
         cta: 'Ouvrir votre talon',
@@ -796,6 +802,8 @@
       historyWorker: 'Talons ouverts pour la même personne et le même employeur.',
       priorHours: (h, v) =>
         `La correction de ${v} porte sur ${h} d’une période antérieure. Ces heures sont exclues du total de la période actuelle.`,
+      breakdown: 'Répartition de la paie',
+      lineDetails: 'Détail du talon',
       tookHome: 'Votre paie nette',
       gross: 'Brut',
       withheld: 'Retenu',
@@ -1323,12 +1331,14 @@
       disclaimer:
         'Outil indépendant, sans lien avec votre employeur, Workday ou votre syndicat. Il explique votre talon, il ne le remplace pas.',
       welcome: {
-        title: 'Comprenez chaque ligne de votre talon de paie',
-        lead: 'Ouvrez le PDF de Workday. Chaque code est traduit en mots simples, et chaque montant est vérifié : calculs et taux gouvernementaux.',
+        title: 'Votre paie,',
+        end: 'en clair.',
+        tryDemo: 'Voir un exemple',
+        lead: 'Ouvrez votre PDF de Workday pour voir votre paie nette, repérer les écarts et comprendre chaque retenue.',
         open: 'Ouvrir votre talon',
         how: 'Comment obtenir le PDF',
         drop: 'Ou déposez le PDF n’importe où sur cette page.',
-        privacy: 'Lu sur cet appareil. Rien n’est téléversé.',
+        privacy: 'Votre PDF reste sur cet appareil.',
         stubTitle: 'Talon de paie',
         net: 'Paie nette',
         rows: [

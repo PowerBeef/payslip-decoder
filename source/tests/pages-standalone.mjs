@@ -66,6 +66,8 @@ const browser = await puppeteer.launch({
     e.userChoice = Promise.resolve({ outcome: 'accepted' });
     window.dispatchEvent(e);
   });
+  await page.click('[data-act="menu"]');
+  await page.click('#menu [data-act="install"]');
   await page.waitForFunction(() => !document.getElementById('sheet').hidden, { timeout: 4000 }).catch(() => {});
   await new Promise((r) => setTimeout(r, 400));
   ok('Android: one-tap Install button shown', await page.evaluate(() => !!document.querySelector('[data-ins="prompt"]')));

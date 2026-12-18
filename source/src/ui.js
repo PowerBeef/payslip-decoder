@@ -100,7 +100,7 @@
       '<rect x="3" y="4.5" width="18" height="16" rx="2.4"/><path d="M3 9h18M8 2.8v3.4M16 2.8v3.4"/><path d="M8 17v-3.5M12 17v-5M16 17v-2"/>',
     ),
     tGuide: sv('<path d="M12 6.5c-2-1.6-4.8-2-8-1.6v13c3.2-.4 6 0 8 1.6 2-1.6 4.8-2 8-1.6v-13c-3.2-.4-6 0-8 1.6z"/><path d="M12 6.5v13"/>'),
-    upload: sv('<path d="M12 15V4M7.5 8.5L12 4l4.5 4.5"/><path d="M4.5 14.5v4.2h15v-4.2"/>', 24, 2),
+    upload: sv('<path d="M3 18V6c0-1 .7-2 2-2h5l2 2h7c1 0 2 1 2 2v2M3 18l2.5-8H22l-2.5 8a2 2 0 0 1-2 1.5h-13A1.5 1.5 0 0 1 3 18Z"/>'),
     dots: sv(
       '<circle cx="5.5" cy="12" r="1.3" fill="currentColor"/><circle cx="12" cy="12" r="1.3" fill="currentColor"/><circle cx="18.5" cy="12" r="1.3" fill="currentColor"/>',
       24,
@@ -258,18 +258,18 @@
   const taxSort = (a, b) => (PD.TAX_ORDER || []).indexOf(a.kind) - (PD.TAX_ORDER || []).indexOf(b.kind);
 
   /* ---------- small components ---------- */
-  function guilloche(seed = 0, w = 1000, h = 280, n = 28) {
-    let p = '';
-    for (let i = 0; i < n; i++) {
-      let d = '';
-      for (let x = 0; x <= w; x += 8) {
-        const y = h / 2 + Math.sin(x / 96 + i * 0.23 + seed) * h * 0.3 * Math.cos(x / 420 - i * 0.045) + Math.sin(x / 31 + i * 0.7) * 4;
-        d += (x ? 'L' : 'M') + x + ' ' + y.toFixed(1);
-      }
-      p += `<path class="${i % 3 ? '' : 'b'}" d="${d}"/>`;
+  // Fine lines sweep across the slip. Curves stay sharp without an external asset or a frame loop.
+  function guilloche() {
+    let lines = '';
+    for (let i = 0; i <= 28; i++) {
+      const u = i / 28;
+      lines += `<path d="M0 ${90 + u * 160} C240 ${365 - u * 480} 334 ${-40 + u * 330} 520 ${165 - u * 38} S702 ${-20 + u * 360} 820 ${55 + u * 70}"/>`;
     }
-    return `<svg class="guil" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none" aria-hidden="true">${p}</svg>`;
+    return `<svg class="guil" viewBox="0 0 800 232" preserveAspectRatio="none" fill="none" aria-hidden="true">${lines}</svg>`;
   }
+  // Title, meta and body are HTML. Views escape any variable text before calling.
+  const fold = (id, title, meta, body, open = false) =>
+    `<details class="fold" id="${esc(id)}" ${open || state.printing ? 'open' : ''}><summary><span>${title}</span><b>${meta}</b>${I.chev}</summary><div class="fold-body">${body}</div></details>`;
   const card = (id, title, body, { intro = '', aside = '', cls = '' } = {}) =>
     `<section class="card ${cls}" id="${id}" aria-labelledby="${id}-h"><div class="card-h"><h2 id="${id}-h">${esc(title)}</h2>${aside ? `<div class="card-a">${aside}</div>` : ''}</div>${intro ? `<p class="card-i">${intro}</p>` : ''}${body}</section>`;
   const chip = (txt, cls = '', icon = '') => `<span class="chip ${cls}">${icon}${esc(txt)}</span>`;
@@ -279,22 +279,16 @@
   }
   const meter = (pct, cls = '') =>
     `<div class="meter ${cls}" role="presentation"><i style="width:${Math.max(0, Math.min(100, pct)).toFixed(1)}%"></i></div>`;
-  function ring(ok, total, warn, size = 64) {
-    const r = 18,
-      c = 2 * Math.PI * r,
-      f = total ? ok / total : 0;
-    return `<svg class="ring ${warn ? 'has-warn' : ''}" width="${size}" height="${size}" viewBox="0 0 44 44" aria-hidden="true"><circle cx="22" cy="22" r="${r}" class="rt"/><circle cx="22" cy="22" r="${r}" class="rf" stroke-dasharray="${(c * f).toFixed(2)} ${c.toFixed(2)}" transform="rotate(-90 22 22)"/><text x="22" y="22" text-anchor="middle" dominant-baseline="central">${ok}/${total}</text></svg>`;
-  }
   // a whole percent, but never "0%" for an amount that isn't zero
   const pct0 = (L, v) => (v > 0 && v < 0.5 ? (L.lang === 'fr' ? '< 1 %' : '<1%') : L.pct(v, 0));
-  // squares: the legend sits next to the 100 squares, so it shows their counts (which add up to 100);
-  // elsewhere each share is simply rounded, as the year totals above it are
-  function splitLegend(parts, total, L, { hover = false, squares: sqs = false } = {}) {
+  // Round the split percentages together so whole values add up to 100.
+  // Year amounts are rounded independently to match the annual summary.
+  function splitLegend(parts, total, L, { hover = false, balance: sqs = false } = {}) {
     const s = L.s;
-    const sq = total ? (sqs ? squares(parts, total) : parts.map((x) => Math.round((x.amount / total) * 100))) : parts.map(() => 0);
+    const sq = total ? (sqs ? balancedShares(parts, total) : parts.map((x) => Math.round((x.amount / total) * 100))) : parts.map(() => 0);
     return `<ul class="legend ${hover ? 'hov' : ''}">${parts.map((x, i) => `<li ${hover ? `data-cat="${x.id}" tabindex="0"` : ''}><span class="sw c-${x.id}"></span><span class="lab">${esc(s.split[x.id])}<small>${esc(s.splitSub[x.id])}</small></span><span class="val">${esc(L.money(x.amount))}<small>${esc(sq[i] || !x.amount ? L.pct(sq[i], 0) : pct0(L, (x.amount / total) * 100))}</small></span></li>`).join('')}</ul>`;
   }
-  function squares(parts, total, n = 100) {
+  function balancedShares(parts, total, n = 100) {
     const raw = parts.map((p) => (p.amount / total) * n);
     const fl = raw.map(Math.floor);
     let rem = n - fl.reduce((a, b) => a + b, 0);
@@ -361,7 +355,7 @@
     const rates = [52, 53, 26, 27, 24, 12]
       .map((n) => `<option value="${n}" ${m.payPeriods === n ? 'selected' : ''}>${n} · ${esc(labels[n])}</option>`)
       .join('');
-    return `<details class="pay-options" ${!current || !m.payDate ? 'open' : ''}>
+    return `<details id="pay-options" class="pay-options" ${!current || !m.payDate ? 'open' : ''}>
       <summary>${esc(!m.payDate ? s.chooseDates : !current ? s.confirmSchedule : s.calendar(current))}</summary>
       ${dates ? `<label>${esc(s.chooseDates)}<select data-act="dates"><option value="">${esc(s.unconfirmed)}</option>${dates}</select></label>` : ''}
       ${m.payDate ? `<label>${esc(s.report.freq)}<select data-act="frequency"><option value="">${esc(s.autoSchedule)}</option>${rates}</select></label>` : ''}
@@ -371,17 +365,20 @@
     const s = L.s,
       m = A.meta,
       S = A.summary;
-    const freq = !m.payDate || m.frequencyUncertain ? '' : { 52: s.weekly, 26: s.biweekly, 24: s.semimonthly, 12: s.monthly }[m.P];
-    const withheld = S.net == null || S.gross == null ? null : r2(S.gross - S.net);
     return `<section class="stub" aria-labelledby="net-lbl">
-      <div class="stub-top">${guilloche(0)}
+      <div class="stub-top">${guilloche()}
         <div class="stub-k"><span id="net-lbl">${esc(s.tookHome)}</span><span class="stub-d">${esc(L.dateW(m.payDate))}</span></div>
-        ${S.net == null ? `<div class="net unreadable">${esc(s.missingNet)}</div>` : `<div class="net">${netHtml(L, S.net)}</div>`}
+        ${S.net == null ? `<div class="net unreadable">${esc(s.missingNet)}</div>` : `<div class="net${Math.abs(S.net) >= 100000 ? ' long' : ''}">${netHtml(L, S.net)}</div>`}
         ${depositInfo(A.payments, L)}
       </div>
-      <div class="perf" aria-hidden="true"></div>
-      <div class="stub-bot">
-        <div class="eq"><div><span>${esc(s.gross)}</span><b>${esc(L.money(S.gross))}</b></div><i aria-hidden="true">−</i><div><span>${esc(s.withheld)}</span><b>${esc(L.money(withheld))}</b></div><i aria-hidden="true">=</i><div class="n"><span>${esc(s.net)}</span><b>${esc(L.money(S.net))}</b></div></div>
+      ${reviewSummary(A, L)}
+    </section>`;
+  }
+  function payDetails(A, L) {
+    const m = A.meta,
+      s = L.s;
+    const freq = !m.payDate || m.frequencyUncertain ? '' : { 52: s.weekly, 26: s.biweekly, 24: s.semimonthly, 12: s.monthly }[m.P];
+    return `<section class="pay-details" aria-label="${esc(s.period)}"><div class="stub-bot">
         <dl class="meta">
           <div><dt>${esc(s.period)}</dt><dd>${esc(L.range(m.periodStart, m.periodEnd))}${freq ? ` <span class="muted">(${esc(freq)})</span>` : ''}</dd></div>
           ${m.name ? `<div><dt>${esc(s.employee)}</dt><dd class="pii">${esc(m.name)}</dd></div>` : ''}
@@ -424,38 +421,32 @@
         return L.s.st[c.status];
     }
   }
-  function checkCard(A, L, id = '') {
-    const s = L.s,
-      st = A.checkStats;
+  function reviewSummary(A, L) {
     const { headline, summary, attention, complete } = PD.checkVerdict(A, L);
     const flag = attention.slice(0, 2);
-    const heading = id ? id + '-h' : 'chk-h';
-    return `<section class="card chk ${complete ? '' : 'has-warn'}"${id ? ` id="${id}"` : ''} aria-labelledby="${heading}">
-      ${ring(st.ok, st.total, !complete)}
-      <div class="chk-t"><h2 id="${heading}">${esc(headline)}</h2><p>${esc(summary)}</p>
-      ${asOf(A, L, true)}
-      ${flag.length ? `<ul class="chk-l">${flag.map((c) => `<li class="${c.status}"><span class="ic" aria-hidden="true">${stIcon(c.status)}</span><span>${esc(val(c.title, L))}<small>${esc(checkLabel(c, L))}</small></span></li>`).join('')}</ul>` : ''}
-      <button class="link" data-go="checks">${esc(s.seeChecks)}${I.chev}</button></div>
+    return `<section class="review ${complete ? 'clear' : 'chk has-warn'}" id="c-checks" aria-labelledby="chk-h">
+      <div class="chk-t"><h2 id="chk-h">${complete ? I.check : I.alert}${esc(headline)}</h2><p>${esc(summary)}</p>${asOf(A, L, true)}
+      ${flag.length ? `<ul class="chk-l">${flag.map((c) => `<li class="${c.status}"><span>${esc(val(c.title, L))}</span><small>${esc(checkLabel(c, L))}</small></li>`).join('')}</ul>` : ''}
+      <button class="link" data-go="checks">${esc(L.s.seeChecks)}${I.chev}</button></div>
     </section>`;
   }
   function whereCard(A, L) {
     const s = L.s,
       S = A.summary,
-      g = S.gross || 1;
-    if (S.net == null) return '';
+      g = S.gross;
     const parts = A.split.filter((x) => x.amount > 0);
-    const n = squares(parts, g);
-    let cells = '',
-      j = 0;
-    parts.forEach((p, i) => {
-      for (let k = 0; k < n[i]; k++, j++)
-        cells += `<i class="c-${p.id}" data-c="${p.id}" style="--i:${(j % 10) + Math.floor(j / 10)}"></i>`;
-    });
+    // A partial or negative split can't safely be charted as a whole pay.
+    const consistent = S.net != null && g > 0 && parts.length && Math.abs(sum(parts.map((x) => x.amount)) - g) <= 0.02;
+    const withheld = S.net == null || g == null ? null : r2(g - S.net);
     return `<section class="card where" id="p-where" aria-labelledby="where-h">
-      <div class="card-h"><h2 id="where-h">${esc(s.whereTitle(L.money(S.gross)))}</h2></div>
-      <p class="card-i">${esc(s.whereSub)}</p>
-      <div class="where-b"><div class="waffle" role="img" aria-label="${esc(parts.map((x, i) => `${s.split[x.id]} ${L.pct(n[i], 0)}`).join(', '))}">${cells}</div>
-      ${splitLegend(parts, g, L, { hover: true, squares: true })}</div>
+      <h2 id="where-h">${esc(s.breakdown)}</h2>
+        <div class="eq"><div><span>${esc(s.gross)}</span><b>${esc(L.money(S.gross))}</b></div><i aria-hidden="true">−</i><div><span>${esc(s.withheld)}</span><b>${esc(L.money(withheld))}</b></div><i aria-hidden="true">=</i><div class="n"><span>${esc(s.net)}</span><b>${esc(L.money(S.net))}</b></div></div>
+      ${
+        consistent
+          ? `<div class="where-b"><div class="waffle" aria-hidden="true">${parts.map((x) => `<i class="c-${x.id}" data-c="${x.id}" style="flex-grow:${x.amount}"></i>`).join('')}</div>
+        ${splitLegend(parts, g, L, { hover: true, balance: true })}</div>`
+          : ''
+      }
     </section>`;
   }
   /* most specific to this pay first: back pay, overtime, holiday pay, a higher rate, then yearly and general facts */
@@ -556,7 +547,7 @@
   function insightsBlock(A, L) {
     const list = insights(A, L);
     if (!list.length) return '';
-    return `<section class="ins" aria-labelledby="ins-h"><h2 id="ins-h" class="sec-t">${esc(L.s.insTitle)}</h2><div class="ins-g">${list.map((x) => `<article class="insight t-${x.tone}"><span class="ii">${x.icon}</span><div><h3>${esc(x.title)}</h3><p>${esc(x.text)}</p>${x.go ? `<button class="link" data-go="${x.go}">${esc(L.s.seeMore)}${I.chev}</button>` : ''}</div></article>`).join('')}</div></section>`;
+    return `<section class="card ins" aria-labelledby="ins-h"><h2 id="ins-h">${esc(L.s.insTitle)}</h2>${list.map((x, i) => fold('ins-' + i, `<i class="ii t-${x.tone}">${x.icon}</i>${esc(x.title)}`, '', `<p>${esc(x.text)}</p>${x.go ? `<button class="link" data-go="${x.go}">${esc(L.s.seeMore)}${I.chev}</button>` : ''}`)).join('')}</section>`;
   }
   /* time off left: sick days (allowance minus what Workday shows as used), banked hours, vacation */
   function timeOffCard(A, L) {
@@ -693,9 +684,10 @@
         ? `${prem && A.premiumHours ? `<p class="prem ${prem.status}">${prem.status === 'ok' ? I.check : I.info}<span>${esc(s.premOn(premKind, L.num(A.premiumHours), L.num(A.hoursWorked)))}</span></p>` : ''}
       <div class="minis"><div><span>${esc(s.avgHourly)}</span><b>${esc(L.money(S.gross / tot))}</b><small>${esc(s.avgHourlySub)}</small></div><div><span>${esc(s.takeHomeHourly)}</span><b>${esc(L.money(S.net == null ? null : S.net / tot))}</b><small>${esc(s.takeHomeSub)}</small></div></div>`
         : '';
-    return card(
+    return fold(
       'c-earnings',
-      s.h.earnings,
+      esc(s.h.earnings),
+      esc(L.money(S.gross)),
       `<div class="lis">${body}</div>
       <div class="tot"><span>${esc(s.grossPay)}</span><span class="th">${tot ? esc(L.h(tot)) : ''}</span><b>${esc(L.money(S.gross))}</b></div>${A.retroHours ? `<p class="note">${esc(s.priorHours(L.h(A.retroHours), L.money(A.retroAmount)))}</p>` : ''}${perHour}${trunc}${pastT}`,
     );
@@ -725,7 +717,7 @@
         });
       })
       .join('');
-    return card('c-taxes', s.h.taxes, `<div class="lis">${rows}</div>`, { aside: `<b>${esc(L.money(A.summary.taxes))}</b>` });
+    return fold('c-taxes', esc(s.h.taxes), esc(L.money(A.summary.taxes)), `<div class="lis">${rows}</div>`);
   }
   function dedCards(A, L) {
     const s = L.s;
@@ -733,14 +725,14 @@
       .slice()
       .sort((a, b) => (b.pretax ? 1 : 0) - (a.pretax ? 1 : 0))
       .map((g, i) =>
-        card(
+        fold(
           'c-ded' + i,
-          g.pretax ? s.h.preTax : s.h.postTax,
-          `<div class="lis">${g.rows.map((d) => li({ name: L.kind(dk(d.kind)), orig: d.desc, expl: L.expl(dk(d.kind)), amt: d.amount ? L.money(d.amount) : '—', sub: d.amount ? '' : s.nothingThisPay })).join('')}</div>`,
-          { intro: `“${esc(g.title)}”`, aside: `<b>${esc(L.money(g.sum))}</b>` },
+          esc(g.pretax ? s.h.preTax : s.h.postTax),
+          esc(L.money(g.sum)),
+          `<p class="card-i">${esc(g.title)}</p><div class="lis">${g.rows.map((d) => li({ name: L.kind(dk(d.kind)), orig: d.desc, expl: L.expl(dk(d.kind)), amt: d.amount ? L.money(d.amount) : '—', sub: d.amount ? '' : s.nothingThisPay })).join('')}</div>`,
         ),
       );
-    return cards.length ? `<div class="two">${cards.join('')}</div>` : '';
+    return cards.join('');
   }
   function employerCard(A, L) {
     const s = L.s;
@@ -751,11 +743,11 @@
       pe && er
         ? `<p class="note">${esc(s.pensionTotal(L.money((pe.amount || 0) + (er.amount || 0)), L.money((pe.ytd || 0) + (er.ytd || 0))))}</p>`
         : '';
-    return card(
+    return fold(
       'c-employer',
-      s.h.employer,
-      `<div class="lis">${A.employer.map((e) => li({ name: L.kind(e.kind), orig: e.desc, expl: L.expl(e.kind), amt: L.money(e.amount) })).join('')}</div>${note}`,
-      { intro: esc(s.erIntro) },
+      esc(s.h.employer),
+      '',
+      `<p class="card-i">${esc(s.erIntro)}</p><div class="lis">${A.employer.map((e) => li({ name: L.kind(e.kind), orig: e.desc, expl: L.expl(e.kind), amt: L.money(e.amount) })).join('')}</div>${note}`,
     );
   }
   function taxableCard(A, L) {
@@ -779,73 +771,73 @@
       claims = `<h3 class="sub">${esc(s.claimsTitle)}</h3><div class="claims"><div class="cl-h"><span></span><span>${esc(s.federal)}</span><span>${esc(s.quebec)}</span></div>${A.withholding.map((w) => `<div class="cl"><span>${esc(PD.plainLabel(w.label, L.lang))}</span><span class="num">${esc(L.money(w.federal))}</span><span class="num">${esc(L.money(w.provincial))}</span></div>`).join('')}</div>
         <p class="note">${esc(ci.fedIsBasic && ci.provIsBasic ? s.claimBasic : s.claimOther)}</p>`;
     }
-    return card(
+    return fold(
       'c-taxable',
-      s.h.taxable,
-      `<div class="two in">${rc('fed', s.federal)}${rc('prov', s.quebec)}</div>${notes.map((n) => `<p class="note">${esc(n)}</p>`).join('')}${claims}`,
-      { intro: esc(s.taxableIntro) },
+      esc(s.h.taxable),
+      '',
+      `<p class="card-i">${esc(s.taxableIntro)}</p><div class="two in">${rc('fed', s.federal)}${rc('prov', s.quebec)}</div>${notes.map((n) => `<p class="note">${esc(n)}</p>`).join('')}${claims}`,
     );
   }
-  const jumpBar = (label, items) =>
-    items.length > 2
-      ? `<nav class="subnav" aria-label="${esc(label)}">${items.map(([id, t]) => `<button data-scroll="${id}">${esc(t)}</button>`).join('')}</nav>`
-      : '';
-  /* the same order as the payslip: what you earned, what was taken and why, what the employer added, then the tax detail */
-  /* Pay: the summary first (net pay, a failed check, time off, where the money went, points to note),
-     then each line in payslip order, then whether it all adds up */
+  // A direct disclosure for each calculation keeps totals in view.
   function vPay(A, L) {
-    const s = L.s,
-      N = s.payNav;
-    const side = (A.checkStats.review ? checkCard(A, L) : '') + timeOffCard(A, L);
-    const top = `<div class="ov ${side ? '' : 'no-side'}">${stub(A, L)}${side ? `<div class="ov-side">${side}</div>` : ''}${whereCard(A, L)}${insightsBlock(A, L)}</div>`;
-    // after the tax detail, whether it all adds up (the full list is its own view)
-    const parts = [
-      ['c-earnings', N.earnings, earningsCard(A, L)],
-      ['c-taxes', N.taxes, taxesCard(A, L)],
-      ['c-ded0', N.ded, dedCards(A, L)],
-      ['c-employer', N.employer, employerCard(A, L)],
-      ['c-taxable', N.taxable, taxableCard(A, L)],
-      ['c-checks', N.checks, A.checks.length ? checkCard(A, L, 'c-checks') : ''],
-    ].filter((x) => x[2]);
+    const top = `<div class="ov">${stub(A, L)}${whereCard(A, L)}${payDetails(A, L)}</div>`;
+    const rows = earningsCard(A, L) + taxesCard(A, L) + dedCards(A, L) + employerCard(A, L) + taxableCard(A, L);
+    const more = timeOffCard(A, L) + insightsBlock(A, L);
     return (
       top +
-      jumpBar(
-        s.tabs.pay,
-        parts.map(([id, t]) => [id, t]),
-      ) +
-      parts.map((x) => x[2]).join('')
+      `<div class="pay-more${more ? '' : ' single'}">
+      <section class="card pay-lines" aria-labelledby="lines-h"><h2 id="lines-h">${esc(L.s.lineDetails)}</h2>${rows}</section>
+      ${more ? `<div class="pay-support">${more}</div>` : ''}</div>`
     );
   }
 
   /* ---------- checks ---------- */
   function vChecks(A, L) {
     const s = L.s,
+      fr = L.lang === 'fr',
       st = A.checkStats;
-    const { headline, summary, complete } = PD.checkVerdict(A, L);
-    const groups = checkGroups(A);
-    const head = `<section class="card chk-sum ${complete ? '' : 'has-warn'}" aria-labelledby="cs-h">${ring(st.ok, st.total, !complete, 104)}
-      <div><h2 id="cs-h">${esc(headline)}</h2><p>${esc(summary)}</p>${asOf(A, L, false)}
-      <ul class="gstat">${groups
-        .map(([g, rows]) => {
-          const ok = rows.filter((c) => c.status === 'ok').length;
-          return `<li class="${ok === rows.length ? '' : 'warn'}"><b>${ok}/${rows.length}</b><span>${esc(s.grp[g])}</span></li>`;
+    const { headline, summary, complete, attention } = PD.checkVerdict(A, L);
+    const back = `<button class="link check-back" data-go="pay">${I.arrow}${fr ? 'Retour à la paie' : 'Back to pay'}</button>`;
+    // Use the same priority as Pay and Ask across all categories. Each result is shown once.
+    const list = (rows) =>
+      `<ul class="checks">${rows
+        .map((c) => {
+          const group = c.status === 'ok' ? '' : ` (${esc(s.grp[c.group])})`;
+          return `<li class="${c.status}"><span class="ic" aria-hidden="true">${stIcon(c.status)}</span>
+          <div><div class="ttl"><b>${esc(val(c.title, L))}</b><span class="st">${esc(checkLabel(c, L))}${group}</span></div>
+          <p>${esc(val(c.detail, L))}</p></div></li>`;
         })
-        .join('')}</ul></div></section>`;
-    const lists = groups
-      .map(([g, rows]) =>
-        card(
-          'k-' + g,
-          s.grp[g],
-          `<ul class="checks">${rows.map((c) => `<li class="${c.status}"><span class="ic" aria-hidden="true">${stIcon(c.status)}</span><div><div class="ttl"><b>${esc(val(c.title, L))}</b><span class="st">${esc(checkLabel(c, L))}</span></div><p>${esc(val(c.detail, L))}</p></div></li>`).join('')}</ul>`,
-        ),
-      )
-      .join('');
+        .join('')}</ul>`;
+    const actions = [];
+    const r = rec();
+    if (!state.printing && r?.bytes && !complete) {
+      const confirm = !A.meta.payDate ? r.datePages && s.chooseDates : A.meta.frequencyUncertain && s.confirmSchedule;
+      if (confirm) actions.push(`<button class="link" data-go="pay:pay-options">${esc(confirm)}${I.chev}</button>`);
+      actions.push(
+        `<button class="link" data-go="guide:original">${fr ? 'Comparer avec le PDF original' : 'Compare with the original PDF'}${I.chev}</button>`,
+      );
+    }
+    const status = complete ? 'ok' : st.different ? 'warn' : 'info';
+    const head = `<section class="card check-verdict ${status}" aria-labelledby="cs-h">
+      <h2 id="cs-h"><span class="ic" aria-hidden="true">${stIcon(status)}</span>${esc(headline)}</h2>
+      ${summary ? `<p class="check-counts">${esc(summary)}</p>` : ''}${asOf(A, L, false)}
+      ${actions.length ? `<div class="check-actions">${actions.join('')}</div>` : ''}
+      ${attention.length ? list(attention) : ''}</section>`;
+    const lists = st.ok
+      ? `<section class="check-matches" aria-labelledby="k-matches"><h2 id="k-matches">${fr ? 'Résultats concordants' : 'Matching results'} <span>${st.ok}/${st.total}</span></h2>
+          ${checkGroups(A)
+            .map(([g, rows]) => {
+              const matches = rows.filter((c) => c.status === 'ok');
+              return matches.length ? fold('k-' + g, esc(s.grp[g]), `${matches.length}/${rows.length}`, list(matches)) : '';
+            })
+            .join('')}</section>`
+      : '';
     const report = card(
       'k-report',
       s.report.h,
       `<p class="lead">${esc(s.report.lead)}</p><button class="btn soft" data-act="report">${I.copy}<span>${esc(s.report.btn)}</span></button>`,
     );
-    return head + lists + report;
+    return back + head + lists + report;
   }
 
   // Only fixed application text and counts go to the clipboard. Overtime check IDs can include
@@ -946,7 +938,7 @@
     render();
     const el = $('#y-slips');
     if (el) {
-      el.scrollIntoView({ block: 'start' });
+      jumpTo('y-slips');
       el.querySelector('[data-act="tax-open"]')?.focus({ preventScroll: true });
     }
   }
@@ -974,30 +966,43 @@
   function vYear(A, L) {
     const s = L.s,
       S = A.summary,
-      g = S.grossYtd || 1;
-    const withheld = S.grossYtd == null || S.netYtd == null ? null : r2(S.grossYtd - S.netYtd);
-    const annualTile = (label, amount, share) =>
-      `<div><span>${esc(label)}</span><b>${esc(L.money(amount))}</b>${
-        share && amount != null && S.grossYtd > 0 ? `<small>${esc(L.pct((amount / g) * 100, 0))} ${esc(s.pctOfGross)}</small>` : ''
-      }</div>`;
-    const tiles = `<div class="tiles">${annualTile(s.ytdGross, S.grossYtd)}${annualTile(s.ytdNet, S.netYtd, true)}${annualTile(s.ytdWithheld, withheld, true)}</div>`;
-    const parts = A.splitYtd.filter((x) => x.amount > 0);
+      g = S.grossYtd;
+    const withheld = g == null || S.netYtd == null ? null : r2(g - S.netYtd);
+    const date = L.date(A.meta.payDate);
+    const canSplit = withheld != null && g > 0 && S.netYtd >= 0 && withheld >= 0;
+    const annual = (label, amount, color) =>
+      `<div><dt>${color && canSplit ? `<i class="sw ${color}" aria-hidden="true"></i>` : ''}${esc(label)}</dt>
+        <dd>${esc(L.money(amount))}${color && canSplit ? `<small>${esc(pct0(L, (amount / g) * 100))} ${esc(s.pctOfGross)}</small>` : ''}</dd></div>`;
+    const overview = `<section class="year-overview" aria-labelledby="y-title">
+        <div class="year-title"><h2 id="y-title">${esc(s.ytd)}</h2><span>${esc(A.meta.payDate ? date : s.unconfirmed)}</span></div>
+        <dl>${annual(s.netPay, S.netYtd, 'c-net')}${annual(s.withheld, withheld, 'gr')}${annual(s.grossPay, g)}</dl>
+        ${canSplit ? `<div class="year-ratio" aria-hidden="true"><span style="width:${(S.netYtd / g) * 100}%"></span></div>` : ''}
+      </section>`;
+
+    // Only draw a proportional split when the lines actually account for the total.
+    const parts = A.splitYtd.filter((x) => x.amount != null && x.amount !== 0);
+    const balanced = canSplit && parts.every((x) => x.amount > 0) && sum(parts.map((x) => x.amount)) === g;
     const split =
-      withheld == null
-        ? ''
-        : card(
+      withheld != null && parts.length
+        ? fold(
             'y-split',
-            s.h.ytdSplit,
-            `<div class="segbar" role="img" aria-label="${esc(parts.map((x) => `${s.split[x.id]} ${L.money(x.amount)}`).join(', '))}">${parts.map((x) => `<span class="c-${x.id}" style="flex:${x.amount}" data-tip="${esc(`<b>${esc(s.split[x.id])}</b><br>${esc(L.money(x.amount))} (${esc(L.pct((x.amount / g) * 100))})`)}"></span>`).join('')}</div>${splitLegend(parts, g, L)}`,
-            { intro: esc(s.ytdIntro(L.date(A.meta.payDate))) },
-          );
+            esc(s.h.ytdSplit),
+            '',
+            `<p class="card-i">${esc(A.meta.payDate ? s.ytdIntro(date) : s.unconfirmed)}</p>` +
+              (balanced
+                ? `<div class="segbar" aria-hidden="true">${parts.map((x) => `<span class="c-${x.id}" style="flex:${x.amount}"></span>`).join('')}</div>
+                   ${splitLegend(parts, g, L)}`
+                : `<div class="lis">${parts.map((x) => li({ name: s.split[x.id], amt: L.money(x.amount) })).join('')}</div>`),
+          )
+        : '';
     const mx = A.taxes.filter((t) => t.annualMax).sort(taxSort);
     const P = A.projections || {};
     const maxes = mx.length
-      ? card(
+      ? fold(
           'y-max',
-          s.h.maxes,
-          `<div class="maxes">${mx
+          esc(s.h.maxes),
+          '',
+          `<p class="card-i">${esc(s.maxIntro)}</p><div class="maxes">${mx
             .map((t) => {
               const p = P[t.kind];
               const txt = t.excess
@@ -1012,20 +1017,21 @@
               return `<div class="mxr"><div class="mxr-h"><b>${esc(L.kind(t.kind))}</b><span>${esc(s.paidOfMax(L.money(t.ytd), L.money(t.annualMax)))}</span></div>${meter(t.maxPct * 100, t.maxReached ? 'm-good' : 'm-gov')}${txt ? `<p>${esc(txt)}</p>` : ''}</div>`;
             })
             .join('')}</div>`,
-          { intro: esc(s.maxIntro) },
+          mx.some((t) => t.excess),
         )
       : '';
     const order = ['regular', 'overtime', 'premiums', 'holiday', 'vacation', 'sick', 'other'];
     const cats = order.filter((c) => A.ytdByCat[c] && A.ytdByCat[c].amount);
     const top = Math.max(...cats.map((c) => A.ytdByCat[c].amount), 1);
     const byType = cats.length
-      ? card(
+      ? fold(
           'y-type',
-          s.h.byType,
+          esc(s.h.byType),
+          '',
           `<div class="hbars">${cats
             .map((c) => {
               const x = A.ytdByCat[c];
-              return `<div class="hb"><span class="hb-l">${esc(s.cat[c])}${x.hours ? `<small>${esc(L.h(x.hours))}</small>` : ''}</span><span class="hb-t"><i style="width:${((x.amount / top) * 100).toFixed(1)}%"></i></span><span class="hb-v">${esc(L.money(x.amount))}<small>${esc(pct0(L, (x.amount / g) * 100))}</small></span></div>`;
+              return `<div class="hb"><span class="hb-l">${esc(s.cat[c])}${x.hours ? `<small>${esc(L.h(x.hours))}</small>` : ''}</span><span class="hb-t"><i style="width:${Math.max(0, (x.amount / top) * 100).toFixed(1)}%"></i></span><span class="hb-v">${esc(L.money(x.amount))}${g > 0 ? `<small>${esc(pct0(L, (x.amount / g) * 100))}</small>` : ''}</span></div>`;
             })
             .join('')}</div>`,
         )
@@ -1037,66 +1043,87 @@
     const controls =
       A.meta.year === 2025 && !state.demo && !state.printing
         ? `<div class="form-tools"><button class="btn soft" data-act="tax-open">${I.upload}<span>${esc(forms ? c.add : c.open)}</span></button>
-        ${forms ? `<button class="link" data-act="tax-remove">${esc(c.remove)}</button>` : ''}</div>
-        <p class="note form-note">${esc(forms ? c.lead : c.help)}</p>`
+          ${forms ? `<button class="link" data-act="tax-remove">${esc(c.remove)}</button>` : ''}</div>
+          <p class="note form-note">${esc(forms ? c.lead : c.help)}</p>`
         : '';
     const section = (type, title, sub) =>
       forms?.[type] ? taxComparison(title, A.slips[type], forms[type], L) : slipBox(title, sub, A.slips[type]);
-    const slips =
-      A.slips && (controls || A.slips.t4.length || A.slips.rl1.length)
-        ? card(
-            'y-slips',
-            s.h.slips,
-            `${controls}<div class="two in">${section('t4', 'T4', s.t4Sub)}${section('rl1', s.rl1, s.rl1Sub)}</div><ul class="tips">${s.slipTips.map((t) => `<li>${esc(t)}</li>`).join('')}</ul>`,
-            { intro: esc(s.slipsIntro(L.date(A.meta.payDate))) },
-          )
-        : '';
+    // Keep form import and removal in sight even when the list of estimates is collapsed.
+    let slips = '';
+    if (A.slips && (controls || A.slips.t4.length || A.slips.rl1.length)) {
+      const boxes = fold(
+        controls ? 'y-boxes' : 'y-slips',
+        esc(forms ? s.yearNav.slips : s.h.slips),
+        '',
+        `<p class="card-i">${esc(s.slipsIntro(date))}</p>
+           <div class="two in">${section('t4', 'T4', s.t4Sub)}${section('rl1', s.rl1, s.rl1Sub)}</div>
+           <ul class="tips">${s.slipTips.map((t) => `<li>${esc(t)}</li>`).join('')}</ul>`,
+        !!forms,
+      );
+      slips = controls ? `<div id="y-slips"><div class="year-import">${controls}</div>${boxes}</div>` : boxes;
+    }
     let toff = '';
     if (A.vacation.length || A.absences.length) {
       const vac = A.vacation.length
         ? `<h3 class="sub">${esc(s.vacationTitle)}</h3><div class="tiles sm">${A.vacation.map((v) => `<div><span>${esc(PD.plainLabel(v.label, L.lang))}</span><b>${esc(L.num(v.value))}</b>${L.lang === 'fr' ? '' : `<small>${esc(v.label)}</small>`}</div>`).join('')}</div><p class="note">${esc(A.agreement ? PD.agText(A.agreement, L.lang, 'vacNote') : s.vacNoteGeneric)}</p>`
         : '';
-      const abs = A.absences.length
-        ? `<h3 class="sub">${esc(s.plans)}</h3><div class="plans"><div class="pl-h"><span></span><span>${esc(s.accrued)}</span><span>${esc(s.used)}</span><span>${esc(s.available)}</span></div>${A.absences.map((a) => `<div class="pl ${a.available < 0 ? 'neg' : ''}"><span><b>${esc(PD.plainLabel(a.desc, L.lang))}</b><small>${esc(a.desc)}</small></span><span class="num">${esc(L.num(a.accrued))}</span><span class="num">${esc(L.num(a.reduced))}</span><span class="num"><b>${esc(L.num(a.available))}</b></span></div>`).join('')}</div>${A.absences
-            .filter((a) => a.available < 0)
-            .map((a) => `<p class="note">${esc(s.negBank(L.num(a.available)))}</p>`)
-            .join('')}`
-        : '';
-      toff = card('y-off', s.h.timeoff, vac + abs);
+      const plan = (a) => {
+        const name = PD.plainLabel(a.desc, L.lang);
+        return `<div class="year-plan"><div><b>${esc(name)}</b>${name === a.desc ? '' : `<small>${esc(a.desc)}</small>`}</div>
+            <dl>
+              <div><dt>${esc(s.accrued)}</dt><dd>${esc(L.num(a.accrued))}</dd></div>
+              <div><dt>${esc(s.used)}</dt><dd>${esc(L.num(a.reduced))}</dd></div>
+              <div><dt>${esc(s.available)}</dt><dd class="${a.available < 0 ? 'neg' : ''}">${esc(L.num(a.available))}</dd></div>
+            </dl></div>${a.available < 0 ? `<p class="note">${esc(s.negBank(L.num(a.available)))}</p>` : ''}`;
+      };
+      const abs = A.absences.length ? `<h3 class="sub">${esc(s.plans)}</h3>${A.absences.map(plan).join('')}` : '';
+      toff = fold(
+        'y-off',
+        esc(s.h.timeoff),
+        '',
+        vac + abs,
+        A.absences.some((a) => a.available < 0),
+      );
     }
     let hist = '';
     const historySlips = state.slips.filter((x) => related(x, rec()));
     if (historySlips.length > 1) {
-      const crossYear = historySlips.some((x) => x.A.meta.year !== A.meta.year);
-      const max = Math.max(...historySlips.map((x) => x.A.summary.gross || 0)) || 1;
-      hist = card(
+      // One row per open record. The bars share a scale and never replace the exact figures.
+      const max = Math.max(...historySlips.map((x) => x.A.summary.gross || 0), 1);
+      const rows = historySlips
+        .map((x) => {
+          const { gross, net } = x.A.summary;
+          const bar =
+            gross > 0 && net != null && net >= 0 && net <= gross
+              ? `<span class="year-track" aria-hidden="true"><i style="width:${(net / max) * 100}%"></i><i style="width:${(gross / max) * 100}%"></i></span>`
+              : '';
+          return `<tr class="col"${x === rec() ? ' aria-current="true"' : ''}>
+            <th scope="row">${state.printing ? `<span class="cdt">${esc(recordLabel(x, L))}</span>` : `<button class="history-open cdt" data-record="${x.id}" data-go="pay"><span class="sr">${esc(s.tabs.pay)} </span>${esc(recordLabel(x, L))}${I.chev}</button>`}${bar}</th>
+            <td>${esc(L.money(net))}</td><td>${esc(L.money(gross))}</td></tr>`;
+        })
+        .join('');
+      hist = fold(
         'y-hist',
-        s.h.history,
-        `<div class="cols${crossYear ? ' multi-year' : ''}" role="img" aria-label="${esc(historySlips.map((x) => `${recordLabel(x, L)}: ${L.money(x.A.summary.net)}`).join(', '))}">${historySlips.map((x, i) => `<div class="col ${x === rec() ? 'on' : ''}" data-tip="${esc(`<b>${esc(recordLabel(x, L))}</b><br>${esc(s.net)} ${esc(L.money(x.A.summary.net))}<br>${esc(s.gross)} ${esc(L.money(x.A.summary.gross))}`)}"><span class="cv">${esc(L.money0(x.A.summary.net))}</span><span class="cb"><i class="g" style="height:${((x.A.summary.gross || 0) / max) * 100}%"></i><i class="n" style="height:${((x.A.summary.net || 0) / max) * 100}%"></i></span><span class="cdt">${esc(sameDay(x) ? '#' + x.id : L.dateS(x.A.meta.payDate))}${crossYear ? `<br>${esc(x.A.meta.year)}` : ''}</span></div>`).join('')}</div>
-        <ul class="hleg"><li><span class="sw c-net"></span>${esc(s.net)}</li><li><span class="sw gr"></span>${esc(s.gross)}</li></ul>`,
-        { intro: esc(s.historyWorker) },
+        esc(s.h.history),
+        String(historySlips.length),
+        `<p class="card-i">${esc(s.historyWorker)}</p>
+           <table class="cols" aria-label="${esc(s.h.history)}"><thead><tr>
+             <th scope="col">${esc(s.payDate)}</th><th scope="col"><i class="sw c-net" aria-hidden="true"></i>${esc(s.net)}</th>
+             <th scope="col"><i class="sw gr" aria-hidden="true"></i>${esc(s.gross)}</th>
+           </tr></thead><tbody>${rows}</tbody></table>`,
+        historySlips.length <= 3,
       );
     }
     const allLines = mergePremiums(A.earnings, true); // a shift premium is one line for the year
-    const all = `<details class="more card-like"><summary>${I.chev}${esc(s.allLines)} (${allLines.length})</summary><div class="lis">${allLines.map((e) => li({ name: earningName(e, L), orig: e.desc, amt: L.money(e.ytd), sub: e.ytdHours ? L.h(e.ytdHours) : '', cls: 'sm' })).join('')}</div></details>`;
-    const N = s.yearNav;
-    const secs = [
-      ['y-off', N.off, toff],
-      ['y-hist', N.hist, hist],
-      ['y-max', N.max, maxes],
-      ['y-split', N.split, split],
-      ['y-type', N.type, byType],
-      ['y-slips', N.slips, slips],
-    ].filter((x) => x[2]);
-    return (
-      jumpBar(
-        s.tabs.year,
-        secs.map(([id, t]) => [id, t]),
-      ) +
-      tiles +
-      secs.map((x) => x[2]).join('') +
-      all
-    );
+    const all = allLines.length
+      ? fold(
+          'y-lines',
+          esc(s.allLines),
+          String(allLines.length),
+          `<div class="lis">${allLines.map((e) => li({ name: earningName(e, L), orig: e.desc, amt: L.money(e.ytd), sub: e.ytdHours ? L.h(e.ytdHours) : '', cls: 'sm' })).join('')}</div>`,
+        )
+      : '';
+    return overview + (controls ? slips : '') + hist + toff + maxes + split + byType + all + (controls ? '' : slips);
   }
 
   /* ---------- ask: the assistant runs on this device; questions and answers stay in memory ---------- */
@@ -1123,22 +1150,26 @@
     });
     return out.map((x) => (Array.isArray(x) ? `<ul>${x.map((t) => `<li>${esc(t)}</li>`).join('')}</ul>` : `<p>${esc(x)}</p>`)).join('');
   }
+  function questionRow(c) {
+    return `<button class="qchip" data-ask="${esc(c)}"><span>${esc(c)}</span>${I.arrow}</button>`;
+  }
   function qaHtml(x, L) {
     const a = x.a,
       k = makeL(a.lang).s.ask;
     const when = state.slips.length > 1 && x.record ? `<small class="q-d">${esc(recordLabel(x.record, L))}</small>` : '';
     return `<article class="qa" lang="${a.lang}" data-record="${x.record.id ?? 0}">
-      <p class="q"><span class="sr">${esc(L.s.ask.you)} : </span><span class="q-t">${esc(x.q)}</span>${when}</p>
+      <h3 class="q" tabindex="-1"><span class="sr">${esc(k.you)} </span><span class="q-t">${esc(x.q)}</span>${when}</h3>
       <div class="a">${answerHtml(a)}
         ${a.open ? `<button class="btn primary a-open" data-act="open" data-then="${esc(x.q)}">${I.upload}<span>${esc(k.openSecond)}</span></button>` : ''}
         ${a.links.length ? `<div class="a-go">${a.links.map(([t, g]) => `<button class="link" data-go="${esc(g)}">${esc(t)}${I.chev}</button>`).join('')}</div>` : ''}
-        ${a.chips.length ? `<div class="qchips">${a.chips.map((c) => `<button class="qchip" data-ask="${esc(c)}">${esc(c)}</button>`).join('')}</div>` : ''}
+        ${a.chips.length ? `<div class="qchips">${a.chips.map(questionRow).join('')}</div>` : ''}
       </div></article>`;
   }
   function askLog(L) {
     const messages = visibleChat();
-    if (!messages.length) return '';
-    return `<div class="ask-lh"><h2 class="sr">${esc(L.s.ask.title)}</h2><button class="link" data-act="ask-clear">${esc(L.s.ask.clear)}</button></div>${messages.map((x) => qaHtml(x, L)).join('')}`;
+    const fr = L.lang === 'fr';
+    return `<div class="ask-lh"${messages.length ? '' : ' hidden'}><h2>${fr ? 'Vos réponses' : 'Your answers'}</h2><button class="link" data-act="ask-clear">${fr ? 'Effacer les questions' : 'Clear questions'}</button></div>
+      <div id="ask-log" aria-live="polite" aria-relevant="additions">${messages.map((x) => qaHtml(x, L)).join('')}</div>`;
   }
   function starters(L) {
     const k = L.s.ask;
@@ -1146,20 +1177,33 @@
   }
   function vAsk(A, L) {
     const s = L.s,
-      k = s.ask;
+      k = s.ask,
+      fr = L.lang === 'fr',
+      hasAnswers = visibleChat().length > 0;
+    const prompt = A.agreement
+      ? fr
+        ? 'Posez une question en français ou en anglais sur votre talon ou votre convention collective.'
+        : 'Ask in English or French about your payslip or collective agreement.'
+      : fr
+        ? 'Posez une question en français ou en anglais sur les montants ou les termes de votre talon.'
+        : 'Ask in English or French about the amounts or terms on your payslip.';
     return `<section class="ask" aria-labelledby="ask-h">
-      <div class="ask-hd"><h2 id="ask-h">${esc(k.title)}</h2><p>${esc(k.sub)}</p></div>
+      <div class="ask-hd"><h2 id="ask-h">${fr ? 'Questions sur votre paie' : 'Questions about your pay'}</h2><p>${prompt}</p></div>
       <form class="ask-f" id="ask-f" role="search" autocomplete="off">
-        <label class="sr" for="ask-q">${esc(k.placeholder)}</label>
+        <label class="sr" for="ask-q">${esc(k.title)}</label>
         <input id="ask-q" name="q" type="text" inputmode="text" enterkeyhint="send" autocapitalize="sentences" autocorrect="off" spellcheck="false" autocomplete="off" maxlength="240" placeholder="${esc(k.placeholder)}">
-        <button class="ask-go" type="submit" aria-label="${esc(k.send)}">${I.send}</button>
+        <button class="ask-go" type="submit" disabled aria-label="${esc(k.send)}">${I.send}</button>
       </form>
-      <div class="qchips ask-st ${visibleChat().length ? 'hide' : ''}">${starters(L)
-        .map((c) => `<button class="qchip" data-ask="${esc(c)}">${esc(c)}</button>`)
-        .join('')}</div>
-      <p class="ask-pv">${I.lock}<span>${esc(s.privacy)}</span></p>
+      <div class="ask-tools">
+        <p class="ask-pv">${I.lock}<span>${esc(s.privacy)}</span></p>
+        <button class="link" id="ask-options" aria-expanded="false" aria-controls="ask-examples"${hasAnswers ? '' : ' hidden'}>Suggestions${I.chev}</button>
+      </div>
+      <div id="ask-examples" class="ask-st ${hasAnswers ? 'hide' : ''}">
+        <h3>${fr ? 'Questions suggérées' : 'Suggested questions'}</h3>
+        <div class="qchips">${starters(L).map(questionRow).join('')}</div>
+      </div>
     </section>
-    <div class="ask-log" id="ask-log" aria-live="polite">${askLog(L)}</div>`;
+    <div class="ask-log">${askLog(L)}</div>`;
   }
   /* ask a question: the newest answer goes on top, right under the box */
   function ask(q) {
@@ -1183,13 +1227,18 @@
     const L = makeL(state.lang, r.A.agreement, r.A.meta.year),
       log = $('#ask-log');
     if (!log) return;
-    log.innerHTML = askLog(L);
-    const st = $('.ask-st');
-    if (st) st.classList.add('hide');
+    // Only announce the new answer. Preserve earlier links and their keyboard focus.
+    log.insertAdjacentHTML('afterbegin', qaHtml(state.chat[0], L));
+    if (log.childElementCount > visibleChat().length) log.lastElementChild.remove();
+    $('.ask-lh').hidden = false;
+    $('.ask-st').classList.add('hide');
+    const options = $('#ask-options');
+    options.hidden = false;
+    options.setAttribute('aria-expanded', 'false');
     const first = $('.qa', log);
     if (first && !REDUCED) {
       first.classList.add('qa-in');
-      setTimeout(() => first.classList.remove('qa-in'), 700);
+      setTimeout(() => first.classList.remove('qa-in'), 260);
     }
     const f = $('#ask-f');
     if (f) {
@@ -1197,19 +1246,31 @@
       if (top < 0 || top > window.innerHeight * 0.4) f.scrollIntoView({ block: 'start', behavior: REDUCED ? 'auto' : 'smooth' });
     }
   }
+  document.addEventListener('input', (e) => {
+    if (e.target.id === 'ask-q') $('.ask-go').disabled = !e.target.value.trim();
+  });
   document.addEventListener('submit', (e) => {
     if (e.target.id !== 'ask-f') return;
     e.preventDefault();
     const q = $('#ask-q');
     const v = q.value;
+    if (!v.trim()) return;
     q.value = '';
+    $('.ask-go').disabled = true;
     // on phones, put the keyboard away so the answer is visible
-    if (matchMedia('(pointer: coarse)').matches) q.blur();
+    const touch = matchMedia('(pointer: coarse)').matches;
+    if (touch) q.blur();
     ask(v);
+    if (touch) $('#ask-log .qa .q')?.focus({ preventScroll: true });
   });
   document.addEventListener('click', (e) => {
-    const t = e.target.closest && e.target.closest('[data-ask],[data-act="ask-clear"]');
+    const t = e.target.closest && e.target.closest('[data-ask],[data-act="ask-clear"],#ask-options');
     if (!t) return;
+    if (t.id === 'ask-options') {
+      const hidden = $('.ask-st').classList.toggle('hide');
+      t.setAttribute('aria-expanded', String(!hidden));
+      return;
+    }
     if (t.dataset.ask) {
       const qa = t.closest('.qa');
       if (qa) {
@@ -1220,18 +1281,26 @@
         }
       }
       ask(t.dataset.ask);
+      if (e.detail === 0) $('#ask-log .qa .q')?.focus({ preventScroll: true });
       return;
     }
     state.chat = state.chat.filter((x) => !related(x.record, rec()));
     const log = $('#ask-log');
-    if (log) log.innerHTML = '';
+    if (log) {
+      log.replaceChildren();
+      $('.ask-lh').hidden = true;
+    }
     const st = $('.ask-st');
     if (st) st.classList.remove('hide');
+    $('#ask-options').hidden = true;
     const q = $('#ask-q');
-    if (q && !matchMedia('(pointer: coarse)').matches) q.focus();
+    if (q && (!matchMedia('(pointer: coarse)').matches || !e.detail)) q.focus();
   });
 
   /* ---------- guide ---------- */
+  function topic(id, title, body, { intro = '' } = {}) {
+    return fold(id, esc(title), '', (intro ? `<p class="card-i">${intro}</p>` : '') + body);
+  }
   function codesCard(A, L) {
     const s = L.s;
     if (!A.codes || !A.codes.length) return '';
@@ -1274,7 +1343,7 @@
           `<div class="cd ${c.current ? 'now' : ''}"><span class="cc">(${esc(c.code)})</span><span class="cu">${esc(c.cats.map(catLbl).join(', '))}${c.avgRegRate ? `<small>${esc(s.avgRate)}: ${esc(L.money(c.avgRegRate))}</small>` : ''}</span><span class="num">${c.curHours ? esc(L.h(c.curHours)) : '—'}</span><span class="num">${esc(L.h(c.ytdHours))}</span></div>`,
       )
       .join('');
-    return card(
+    return topic(
       'g-codes',
       s.h.codes,
       `<p class="lead">${esc(s.codesMeaning(firsts))}</p>${tl}
@@ -1307,13 +1376,13 @@
       map = `<h3 class="sub">${esc(s.sectionTitles)}</h3><div class="lms">${sumRow}${rows}</div>`;
       if (A.labelMap.some((m) => PD.key(m.original) === 'revenus ou retenues')) map += `<p class="note">${esc(s.revOuRetNote)}</p>`;
     }
-    return card('g-labels', s.h.labels, how + map, { intro: esc(s.readIntro) });
+    return topic('g-labels', s.sectionTitles, how + map, { intro: esc(s.readIntro) });
   }
   function agreementCard(A, L) {
     const s = L.s,
       ag = A.agreement,
       lang = L.lang;
-    if (!ag) return card('g-agreement', s.h.agreement, `<p class="lead">${esc(s.noAgreement)}</p>`);
+    if (!ag) return topic('g-agreement', s.h.agreement, `<p class="lead">${esc(s.noAgreement)}</p>`);
     const sc = PD.scaleFor(ag, A.meta.periodStart || A.meta.payDate);
     const hits = new Set((A.rateMatches || []).filter((r) => r.hit).map((r) => r.hit.cls + r.hit.level));
     const grid = sc
@@ -1340,7 +1409,7 @@
         return `<li class="${day.date && day.date <= (A.meta.periodEnd || '') ? 'past' : ''}"><span class="hd">${clash ? '—' : esc(L.dateS(day.date))}</span><span>${esc(h)}${clash ? `<small>${esc(s.holClash)}</small>` : ''}</span></li>`;
       })
       .join('')}</ol>`;
-    return card(
+    return topic(
       'g-agreement',
       s.h.agreement,
       grid +
@@ -1353,7 +1422,7 @@
   }
   function getPdfCard(L) {
     const s = L.s;
-    return card(
+    return topic(
       'g-getPdf',
       s.h.getPdf,
       `<div class="two in"><div class="howto"><h3>${esc(s.phone)}</h3><ol class="steps">${s.phoneSteps.map((t) => `<li>${esc(t)}</li>`).join('')}</ol></div><div class="howto"><h3>${esc(s.computer)}</h3><ol class="steps">${s.computerSteps.map((t) => `<li>${esc(t)}</li>`).join('')}</ol></div></div>
@@ -1364,36 +1433,56 @@
   function installCard(L) {
     const s = L.s;
     if (!PD.Install || (PD.BUILD || {}).target !== 'pages') return '';
-    const body = PD.Install.standalone()
-      ? `<p class="lead">${esc(s.install.already)}</p>`
-      : `<div class="cta-row"><button class="btn primary" data-act="install">${I.install}${esc(s.install.showMe)}</button></div>`;
-    return card('g-install', s.h.install, body, { intro: esc(s.install.cardIntro) });
+    if (PD.Install.standalone()) return `<p class="installed" id="g-install">${I.check}${esc(s.install.already)}</p>`;
+    const body = `<div class="cta-row"><button class="btn primary" data-act="install">${I.install}${esc(s.install.showMe)}</button></div>`;
+    return topic('g-install', s.h.install, body, { intro: esc(s.install.cardIntro) });
   }
+  function termCount(n, lang) {
+    return lang === 'fr' ? `${n} terme${n > 1 ? 's' : ''}` : `${n} term${n === 1 ? '' : 's'}`;
+  }
+  // Search the full glossary from the index, in either language. After a search,
+  // clearing restores a browsing session if the list was already open.
+  document.addEventListener('input', (e) => {
+    if (e.target.id !== 'gl-q') return;
+    const key = PD.key(e.target.value.trim()),
+      glossary = $('#g-glossary');
+    let count = 0;
+    for (const row of $$('#gl > div')) {
+      row.hidden = !!key && !row.dataset.q.includes(key);
+      if (!row.hidden) count++;
+    }
+    $('#gl-none').hidden = count > 0;
+    $('#gl-count').textContent = termCount(count, state.lang);
+    if (key) {
+      if (!glossary.open) glossary.dataset.search = '1';
+      glossary.open = true;
+    } else if (glossary.dataset.search) {
+      glossary.open = false;
+      delete glossary.dataset.search;
+    }
+  });
   function glossaryCard(L, A) {
     const s = L.s;
     const rows = [...PD.GLOSSARY, ...((A && A.agreement && A.agreement.glossary) || [])]; // the workplace's own terms come from its pack
-    return card(
-      'g-glossary',
-      s.h.glossary,
-      `<label class="search"><span class="sr">${esc(s.glossFilter)}</span><input type="search" id="gl-q" placeholder="${esc(s.glossFilter)}" autocomplete="off"></label>
-      <dl class="gloss" id="gl">${rows.map(([t, en, fr]) => `<div data-q="${esc(PD.key(t + ' ' + en + ' ' + fr))}"><dt>${esc(t)}</dt><dd>${esc(L.lang === 'fr' ? fr : en)}</dd></div>`).join('')}</dl><p class="note" id="gl-none" hidden>${esc(s.glossNone)}</p>`,
-    );
+    const search = sv('<circle cx="10.5" cy="10.5" r="6.8"/><path d="M15.5 15.5L21 21"/>');
+    const field = `<label class="search">${search}<span class="sr">${esc(s.glossFilter)}</span><input type="search" id="gl-q" aria-controls="g-glossary" placeholder="${esc(s.glossFilter)}" autocomplete="off" spellcheck="false"></label>`;
+    const count = `<span id="gl-count" role="status">${termCount(rows.length, L.lang)}</span>`;
+    const list = `<dl class="gloss" id="gl">${rows.map(([t, en, fr]) => `<div data-q="${esc(PD.key(t + ' ' + en + ' ' + fr))}"><dt>${esc(t)}</dt><dd>${esc(L.lang === 'fr' ? fr : en)}</dd></div>`).join('')}</dl><p class="note" id="gl-none" hidden>${esc(s.glossNone)}</p>`;
+    return field + fold('g-glossary', esc(s.h.glossary), count, list);
   }
   function originalCard(L) {
     const s = L.s,
       r = rec();
-    if (!r || !r.bytes) return card('g-original', s.h.original, `<p class="lead">${esc(s.originalSample)}</p>`);
-    return card(
-      'g-original',
-      s.h.original,
-      `<details class="more" id="orig-d"><summary>${I.chev}${esc(s.showOriginal)}</summary>
+    if (!r || !r.bytes) return topic('g-original', s.h.original, `<p class="lead">${esc(s.originalSample)}</p>`);
+    // The document needs an explicit open action. A link to g-original can only focus this row.
+    return `<div id="g-original"><details class="fold" id="orig-d">
+      <summary><span>${esc(s.h.original)}</span><b></b>${I.chev}</summary>
+      <div class="fold-body"><p class="card-i">${esc(s.originalNote)}</p>
         <div class="original-confirm"${state.priv ? '' : ' hidden'}>
           <p class="lead" id="orig-warning">${esc(s.originalWarning)}</p>
           <button class="btn" data-act="reveal-original" aria-describedby="orig-warning">${esc(s.revealOriginal)}</button>
         </div>
-        <div class="pages" id="orig-pages"></div></details>`,
-      { intro: esc(s.originalNote) },
-    );
+        <div class="pages" id="orig-pages"></div></div></details></div>`;
   }
   function aboutCard(L) {
     const s = L.s;
@@ -1418,26 +1507,26 @@
       );
     const span = full.length ? (full.length > 1 ? s.ver.span(full[0], full[full.length - 1]) : String(full[0])) : '';
     const ver = `<div><h3>${esc(s.ver.title)}</h3><p>${esc([BUILD.built ? s.ver.updated(L.date(BUILD.built)) : '', s.ver.years(span, partial)].filter(Boolean).join(' '))}</p></div>`;
-    return card(
+    return topic(
       'g-about',
       s.h.about,
       `<div class="about">${app}${s.about.map(([t, d]) => `<div><h3>${esc(t)}</h3><p>${esc(d)}</p></div>`).join('')}${ver}</div>`,
     );
   }
   function vGuide(A, L) {
-    const s = L.s;
-    /* reference people return to first (agreement, glossary), then how to read the payslip, then help with the app itself */
-    const secs = [
-      ['agreement', agreementCard(A, L)],
-      ['glossary', glossaryCard(L, A)],
-      ['codes', codesCard(A, L)],
-      ['labels', labelsCard(A, L)],
-      ['original', originalCard(L)],
-      ['getPdf', getPdfCard(L)],
-      ['install', installCard(L)],
-      ['about', aboutCard(L)],
-    ].filter(([, h]) => h);
-    return `<nav class="subnav" aria-label="${esc(s.tabs.guide)}">${secs.map(([id]) => `<button data-scroll="g-${id}">${esc(s.guideNav[id])}</button>`).join('')}</nav>${secs.map(([, h]) => h).join('')}`;
+    const fr = L.lang === 'fr';
+    return `<section class="guide-topics" aria-labelledby="guide-h">
+        <h2 id="guide-h">${fr ? 'Guide de paie' : 'Payslip guide'}</h2>
+        ${glossaryCard(L, A)}
+        ${agreementCard(A, L)}
+        ${codesCard(A, L)}
+        ${labelsCard(A, L)}
+        ${originalCard(L)}
+      </section>
+      <section class="guide-topics" aria-labelledby="guide-help">
+        <h2 id="guide-help">${fr ? 'Aide' : 'Help'}</h2>
+        ${getPdfCard(L)}${installCard(L)}${aboutCard(L)}
+      </section>`;
   }
 
   /* ================= SHELL ================= */
@@ -1452,6 +1541,7 @@
     if (PD.Install && PD.Install.canOffer())
       out.push(`<button class="act" data-act="install">${I.install}<span>${esc(s.install.menu)}</span></button>`);
     if (BUILD.share) out.push(`<button class="act" data-act="share">${I.qr}<span>${esc(s.share.menu)}</span></button>`);
+    if (!rec()) return out.join('');
     out.push(
       `<button class="act" data-act="priv" aria-pressed="${state.priv}">${I.eye}<span>${esc(s.hidePii)}</span><span class="tg" aria-hidden="true"></span></button>`,
     );
@@ -1475,15 +1565,17 @@
       <div class="bar-slip">${picker}</div>
       <div class="bar-tools">
         ${r ? `<button class="btn primary" data-act="open">${I.upload}<span class="l-l">${esc(state.slips.length ? s.addMore : s.open)}</span><span class="l-s">${esc(s.openShort)}</span></button>` : ''}
+        ${!r && PD.Install?.canOffer() ? `<button class="link install-direct" data-act="install">${I.install}${esc(s.install.menu)}</button>` : ''}
         <div class="seg" role="group" aria-label="${esc(s.lang)}"><button data-lang="fr" aria-pressed="${state.lang === 'fr'}" lang="fr">FR</button><button data-lang="en" aria-pressed="${state.lang === 'en'}" lang="en">EN</button></div>
-        <div class="menu-w"><button class="iconbtn" data-act="menu" aria-controls="menu" aria-expanded="false" aria-label="${esc(s.more)}">${I.dots}</button><div class="menu" id="menu" role="group" aria-label="${esc(s.more)}" hidden>${actionsHtml(L, true)}</div></div>
+        <div class="menu-w" ${!r && !PD.Install?.canOffer() ? 'hidden' : ''}><button class="iconbtn" data-act="menu" aria-controls="menu" aria-expanded="false" aria-label="${esc(s.more)}">${I.dots}</button><div class="menu" id="menu" role="group" aria-label="${esc(s.more)}" hidden>${actionsHtml(L, true)}</div></div>
       </div></div>`;
   }
   /* The tab bar is built once per language/payslip and kept, so its indicator can glide between tabs. */
   function renderTabs(L, A) {
     const s = L.s;
     const host = $('#tabs');
-    const sig = [state.lang, !!state.slips.length, !!(PD.Install && PD.Install.canOffer())].join('|');
+    host.setAttribute('aria-label', L.lang === 'fr' ? 'Navigation principale' : 'Main navigation');
+    const sig = [state.lang, !!A, !!state.slips.length, !!(PD.Install && PD.Install.canOffer())].join('|');
     if (host.dataset.sig !== sig) {
       host.dataset.sig = sig;
       host.classList.remove('ind-ready');
@@ -1523,19 +1615,18 @@
   );
 
   function banner(L) {
-    const s = L.s,
-      e = s.example;
     if (!state.demo || state.slips.length) return '';
+    const e = L.s.example;
     return `<div class="example"><span class="pill ex">${esc(e.badge)}</span>
-      <div class="ex-t"><p><b>${esc(e.title)}</b> ${esc(e.text)}</p></div>
-      <div class="ex-a"><button class="btn primary" data-act="open">${I.upload}${esc(e.cta)}</button><button class="btn ghost" data-act="pdfhelp">${esc(e.how)}</button></div></div>`;
+      <span>${esc(e.title)}</span><button class="link" data-act="pdfhelp">${esc(e.how)}</button>
+      <button class="iconbtn" data-act="leave-demo" aria-label="${esc(e.close)}">${I.x}</button></div>`;
   }
 
   /* ---------- welcome (no payslip open) ---------- */
   function vWelcome(L) {
     const s = L.s,
       w = s.welcome;
-    const bw = [62, 50, 42, 56, 34];
+    const bw = [86, 66, 43, 30, 50];
     const rows = w.rows
       .map(
         ([c, word], i) =>
@@ -1543,21 +1634,23 @@
       )
       .join('');
     return `<section class="welcome" aria-labelledby="wl-h">
-      <div class="wl-art" aria-hidden="true"><div class="wl-stub">${guilloche(2.1, 600, 420, 20)}
-        <div class="wl-top">${brandIcon}<span>${esc(w.stubTitle)}</span></div>
-        <ul class="wl-rows">${rows}</ul>
-        <div class="perf"></div>
-        <div class="wl-net"><span>${esc(w.net)}</span><i class="wl-bar"></i></div></div></div>
       <div class="wl-copy">
-        <h1 id="wl-h">${esc(w.title)}</h1>
+        <h1 id="wl-h">${esc(w.title)} <span>${esc(w.end)}</span></h1>
         <p class="wl-lead">${esc(w.lead)}</p>
         <div class="wl-actions">
           <button class="btn primary xl" data-act="open" ${state.loading ? 'disabled aria-busy="true"' : ''}>${state.loading ? '<span class="spin" aria-hidden="true"></span>' : I.upload}<span>${esc(state.loading ? s.reading : w.open)}</span></button>
-          <button class="btn soft xl" data-act="pdfhelp">${I.help}<span>${esc(w.how)}</span></button>
-          <button class="link wl-share" data-act="share">${I.qr}<span>${esc(s.share.welcome)}</span></button>
+          ${state.sample && !state.loading ? `<a class="btn soft xl" href="#demo">${esc(w.tryDemo)}${I.arrow}</a>` : ''}
         </div>
-        <p class="wl-drop">${esc(w.drop)}</p>
         <p class="wl-priv">${I.lock}<span>${esc(w.privacy)}</span></p>
+      </div>
+      <div class="wl-art" aria-hidden="true"><div class="wl-stub">
+        <div class="wl-top">${guilloche()}${I.tPay}<span>${esc(w.stubTitle)}</span></div>
+        <ul class="wl-rows">${rows}</ul>
+        <div class="perf"></div>
+        <div class="wl-net"><span>${esc(w.net)}</span><i class="wl-bar"></i></div>
+      </div></div>
+      <div class="wl-links"><button class="link" data-act="pdfhelp">${I.help}<span>${esc(w.how)}</span></button>
+        <button class="link wl-share" data-act="share">${I.qr}<span>${esc(s.share.menu)}</span></button>
       </div>
     </section>`;
   }
@@ -1639,7 +1732,8 @@
     const t = e.target.closest && e.target.closest('[data-share]');
     if (t) shareAction(t.dataset.share);
   });
-  let sheetFocus = null;
+  let sheetFocus = null,
+    sheetVersion = 0;
   function openHelp() {
     openSheet('pdf');
   }
@@ -1651,12 +1745,14 @@
         /iPhone|iPad|Android/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1)
           ? 'phone'
           : 'computer';
+    const version = ++sheetVersion;
     sheetFocus = document.activeElement;
     box.innerHTML = sheetHtml();
     box.hidden = false;
     document.documentElement.classList.add('sheet-open');
     requestAnimationFrame(() =>
       requestAnimationFrame(() => {
+        if (version !== sheetVersion) return;
         box.classList.add('on');
         const sh = box.querySelector('.sheet');
         if (sh) sh.focus({ preventScroll: true });
@@ -1666,10 +1762,11 @@
   function closeHelp() {
     const box = $('#psheet');
     if (!box || box.hidden) return;
+    const version = ++sheetVersion;
     box.classList.remove('on');
     document.documentElement.classList.remove('sheet-open');
     setTimeout(() => {
-      if (!box.classList.contains('on')) {
+      if (version === sheetVersion) {
         box.hidden = true;
         box.innerHTML = '';
       }
@@ -1718,6 +1815,7 @@
   const VIEW_FN = { pay: vPay, ask: vAsk, checks: vChecks, year: vYear, guide: vGuide };
   const PRINT_VIEWS = ['pay', 'checks', 'year'];
   function render() {
+    hideTip();
     const r = rec();
     if (readingForms && (r !== readingForms.record || readingForms.analysis !== r?.A || state.view !== 'year')) cancelFormRead();
     const L = makeL(state.lang, r && r.A.agreement, r && r.A.meta.year);
@@ -1733,26 +1831,7 @@
     const main = $('#main');
     if (!r) {
       main.innerHTML = `${vWelcome(L)}<p class="foot">${esc(L.s.disclaimer)}</p>`;
-      if (!state.welcomed && !REDUCED) {
-        /* hold the first-launch motion until start-up work is done, so slow phones don't skip frames */
-        const w = $('.welcome');
-        w.classList.add('intro');
-        if (!LITE) {
-          w.classList.add('hold');
-          let done = false;
-          const go = () => {
-            if (!done) {
-              done = true;
-              requestAnimationFrame(() => w.classList.remove('hold'));
-            }
-          };
-          const idle = () => (window.requestIdleCallback || ((f) => setTimeout(f, 1)))(go, { timeout: 400 });
-          if (document.readyState === 'complete') idle();
-          else window.addEventListener('load', idle, { once: true });
-          setTimeout(go, 900); // never wait longer than this
-        }
-        setTimeout(() => w.classList.remove('intro', 'hold'), 4200);
-      }
+      if (!state.welcomed && !REDUCED && !LITE) $('.welcome').classList.add('intro');
       state.welcomed = true;
       fitWelcome();
       return;
@@ -1767,33 +1846,12 @@
     wireView();
     const kind = state.anim;
     state.anim = null;
-    if (kind && !REDUCED) animateView(LITE ? 'soft' : kind, r.A, L);
-  }
-
-  /* entrance motion: transform/opacity only, staggered a little, removed once done */
-  function animateView(kind, A, L) {
-    const v = $('#main .view');
-    if (!v) return;
-    const kids = Array.from(v.children).flatMap((c) => (c.classList.contains('ov') ? Array.from(c.children) : [c]));
-    kids.forEach((k, i) => k.style.setProperty('--k', Math.min(i, kind === 'full' ? 7 : 3)));
-    v.classList.add(kind === 'full' ? 'anim' : 'anim-soft');
-    if (kind === 'full') countUp(A.summary.net, L);
-    setTimeout(() => v.classList.remove('anim', 'anim-soft'), 1500);
-  }
-  function countUp(net, L) {
-    const el = $('.stub .ni');
-    if (!el || !(net > 0)) return;
-    const end = Math.floor(net),
-      final = el.textContent,
-      t0 = performance.now(),
-      dur = 700;
-    const step = (t) => {
-      const p = Math.min(1, (t - t0) / dur),
-        e = 1 - Math.pow(1 - p, 3);
-      el.textContent = p < 1 ? L.num(Math.round(end * e), 0) : final;
-      if (p < 1) requestAnimationFrame(step);
-    };
-    requestAnimationFrame(step);
+    // Animate the paper and the chart, never interim pay values.
+    if (kind && !REDUCED && !LITE) {
+      const view = $('.view', main);
+      view.classList.add(kind === 'full' ? 'anim' : 'anim-soft');
+      setTimeout(() => view.classList.remove('anim', 'anim-soft'), 900);
+    }
   }
 
   /* ---------- full screen: page or app layout ----------
@@ -1983,6 +2041,26 @@
     const h = viewOf((location.hash || '').slice(1));
     return VIEWS.includes(h) ? h : null;
   }
+  function jumpTo(id, smooth = false) {
+    const target = document.getElementById('g-' + id) || document.getElementById(id);
+    if (!target) return;
+    for (let node = target; node; node = node.parentElement) {
+      if (node.matches('details.fold:not(#orig-d), details.pay-options')) node.open = true;
+    }
+    if (target.id === 'y-slips' && $('#y-boxes')) $('#y-boxes').open = true;
+    const focus = target.querySelector(':scope > summary, :scope > #orig-d > summary, h2, h3') || target;
+    if (!focus.matches('summary')) focus.tabIndex = -1;
+    focus.focus({ preventScroll: true });
+    target.scrollIntoView({ block: 'start', behavior: smooth && !REDUCED ? 'smooth' : 'auto' });
+  }
+  function startView() {
+    toTop();
+    const heading = $('#main h1');
+    if (heading) {
+      heading.tabIndex = -1;
+      heading.focus({ preventScroll: true });
+    }
+  }
   function go(target, push = true) {
     const [v0, sec] = String(target).split(':');
     const v = viewOf(v0);
@@ -1996,16 +2074,21 @@
         /* ignore */
       }
     }
-    if (changed) state.anim = 'soft';
+    if (changed && !sec) state.anim = 'soft';
     if (changed || sec) render();
-    if (sec)
-      requestAnimationFrame(() => {
-        const el = document.getElementById('g-' + sec) || document.getElementById(sec);
-        if (el) el.scrollIntoView({ block: 'start' });
-      });
-    else if (changed) toTop();
+    if (sec) requestAnimationFrame(() => jumpTo(sec));
+    else startView();
+  }
+  function closeExample() {
+    leaveDemo();
+    state.view = 'pay';
+    history.replaceState(null, '', location.pathname + location.search);
+    render();
+    toTop();
+    $('.welcome [data-act="open"]')?.focus({ preventScroll: true });
   }
   window.addEventListener('hashchange', () => {
+    if (!location.hash && state.demo) return closeExample();
     if (location.hash === '#demo') {
       if (state.slips.length) {
         history.replaceState(null, '', '#' + state.view);
@@ -2015,6 +2098,7 @@
       state.view = 'pay';
       state.anim = 'full';
       render();
+      startView();
       return;
     }
     const v = fromHash() || 'pay';
@@ -2022,7 +2106,7 @@
       state.view = v;
       state.anim = 'soft';
       render();
-      toTop();
+      startView();
     }
   });
 
@@ -2052,8 +2136,9 @@
   document.addEventListener('pointerdown', (e) => {
     const el = e.target.closest && e.target.closest('[data-tip]');
     if (el && e.pointerType !== 'mouse') tip(el, e.clientX, e.clientY);
+    else if (!el) hideTip();
   });
-  window.addEventListener('scroll', hideTip, { passive: true });
+  window.addEventListener('scroll', hideTip, { passive: true, capture: true });
 
   function setFocusCat(cat) {
     const w = $('.waffle');
@@ -2099,7 +2184,7 @@
       return;
     }
     if (t.dataset.go) {
-      const qa = t.closest('.qa');
+      const qa = t.closest('.qa, .history-open');
       if (qa) {
         const index = state.slips.findIndex((r) => r.id === Number(qa.dataset.record));
         if (index >= 0) state.cur = index;
@@ -2108,20 +2193,33 @@
       return;
     }
     if (t.dataset.scroll) {
-      const el = document.getElementById(t.dataset.scroll);
-      if (el) el.scrollIntoView({ block: 'start', behavior: REDUCED ? 'auto' : 'smooth' });
+      jumpTo(t.dataset.scroll, true);
       return;
     }
     if (t.dataset.lang) {
       const fromMenu = !!t.closest('#menu');
+      const sections = $$('.view .fold:not(#orig-d), .pay-options').map((el) => [el.id, el.open]);
+      const query = $('#gl-q')?.value;
+      const searching = $('#g-glossary')?.dataset.search;
       state.lang = t.dataset.lang;
       store.set('pd-lang', state.lang);
       render();
+      for (const [id, open] of sections) {
+        const row = document.getElementById(id);
+        if (row) row.open = open;
+      }
+      if (query && $('#gl-q')) {
+        $('#gl-q').value = query;
+        if (searching) $('#g-glossary').dataset.search = searching;
+        $('#gl-q').dispatchEvent(new Event('input', { bubbles: true }));
+      }
       if (!$('#psheet').hidden) $('#psheet').innerHTML = sheetHtml();
       else if (fromMenu) $('[data-act="menu"]').focus({ preventScroll: true });
+      else $(`.bar-tools > .seg [data-lang="${state.lang}"]`)?.focus({ preventScroll: true });
       return;
     }
     const a = t.dataset.act;
+    if (a === 'leave-demo') return closeExample();
     if (a === 'open') {
       state.pendingAsk = t.dataset.then || null;
       closeMenu();
@@ -2233,7 +2331,9 @@
     }
     if (e.target.matches('[data-act="slip"]')) {
       state.cur = +e.target.value;
+      state.anim = 'soft';
       render();
+      $('[data-act="slip"]')?.focus({ preventScroll: true });
       toTop();
     }
   });
@@ -2274,18 +2374,6 @@
   });
 
   function wireView() {
-    const q = $('#gl-q');
-    if (q)
-      q.addEventListener('input', () => {
-        const k = PD.key(q.value.trim());
-        let n = 0;
-        $$('#gl > div').forEach((d) => {
-          const on = !k || d.dataset.q.includes(k);
-          d.hidden = !on;
-          if (on) n++;
-        });
-        $('#gl-none').hidden = n > 0;
-      });
     const od = $('#orig-d');
     if (od)
       od.addEventListener('toggle', () => {
@@ -2539,7 +2627,7 @@
     state.demo = false;
     state.anim = 'full';
     render();
-    toTop();
+    startView();
     // the assistant asked for a second payslip to compare: answer now that it is open
     const pend = state.pendingAsk;
     state.pendingAsk = null;
@@ -2602,11 +2690,13 @@
   }
 
   /* ---------- a problem with a file: a popup over the screen, so nothing underneath moves ---------- */
-  let alertFocus = null;
+  let alertFocus = null,
+    alertVersion = 0;
   function showAlert(title, text, files = []) {
     const s = makeL(state.lang).s,
       box = $('#alert');
     if (!box) return;
+    const version = ++alertVersion;
     alertFocus = document.activeElement;
     box.innerHTML = `<div class="al-bg" data-alert="close"></div>
       <section class="alert" role="alertdialog" aria-modal="true" aria-labelledby="al-t" aria-describedby="al-d" tabindex="-1">
@@ -2620,6 +2710,7 @@
     document.documentElement.classList.add('alert-open');
     requestAnimationFrame(() =>
       requestAnimationFrame(() => {
+        if (version !== alertVersion) return;
         box.classList.add('on');
         const d = box.querySelector('.alert');
         if (d) d.focus({ preventScroll: true });
@@ -2629,10 +2720,11 @@
   function closeAlert() {
     const box = $('#alert');
     if (!box || box.hidden) return;
+    const version = ++alertVersion;
     box.classList.remove('on');
     document.documentElement.classList.remove('alert-open');
     setTimeout(() => {
-      if (!box.classList.contains('on')) {
+      if (version === alertVersion) {
         box.hidden = true;
         box.innerHTML = '';
       }
@@ -2704,7 +2796,7 @@
         },
       });
     initViewport();
-    // page layout: the header turns to frosted material once content scrolls under it
+    // Separate the sticky header from scrolled content.
     const sen = $('#top-sentinel');
     if (sen && 'IntersectionObserver' in window)
       new IntersectionObserver(([en]) => document.body.classList.toggle('scrolled', !en.isIntersecting)).observe(sen);

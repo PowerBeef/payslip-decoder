@@ -63,7 +63,7 @@ const ev = (f, ...a) => page.evaluate(f, ...a);
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 ok('French by default', await ev(() => document.documentElement.lang === 'fr' && document.title.startsWith('Décodeur')));
 ok(
-  'welcome screen at rest: two actions, no example, no tabs',
+  'welcome starts without any open documents or tabs',
   await ev(
     () =>
       !!document.querySelector('.welcome h1') &&
@@ -114,6 +114,17 @@ for (let i = 1; i <= 8; i++) {
 await page.mouse.up();
 await wait(550);
 ok('swiping the sheet down closes it', await ev(() => document.querySelector('#psheet').hidden));
+await ev(() => {
+  const help = document.querySelector('.welcome [data-act=pdfhelp]');
+  help.focus();
+  help.click();
+  document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+});
+await wait(500);
+ok(
+  'Immediate Escape cancels the pending entrance and returns focus',
+  await ev(() => document.querySelector('#psheet').hidden && document.activeElement.matches('[data-act=pdfhelp]')),
+);
 // share the app: a QR code a coworker's camera reads, the address, copy
 await page.click('.welcome [data-act="share"]');
 await wait(600);
@@ -143,10 +154,32 @@ await page.keyboard.press('Escape');
 await wait(550);
 ok('Share: Escape closes it', await ev(() => document.querySelector('#psheet').hidden));
 // the example payslip lives at #demo
-await ev(() => {
-  location.hash = 'demo';
-});
-await wait(400);
+await page.click('.welcome a[href="#demo"]');
+await wait(280);
+await page.click('.example [data-act="leave-demo"]');
+ok(
+  'closing the example focuses Open with no sample information on screen',
+  await ev(() => !PDUI.state.demo && !document.querySelector('.stub') && document.activeElement.matches('.welcome [data-act=open]')),
+);
+const firstNet = ev(
+  () =>
+    new Promise((resolve) => {
+      const main = document.getElementById('main');
+      const observer = new MutationObserver(() => {
+        const net = main.querySelector('.stub .net');
+        if (!net) return;
+        observer.disconnect();
+        resolve(net.textContent);
+      });
+      observer.observe(main, { childList: true });
+    }),
+);
+await page.click('.welcome a[href="#demo"]');
+await wait(800);
+ok(
+  'The amount shown on first render is the final amount',
+  await ev((first) => !!first && first === document.querySelector('.stub .net').textContent, await firstNet),
+);
 ok(
   '#demo shows the example with its banner and tabs',
   await ev(
@@ -157,7 +190,7 @@ ok(
   ),
 );
 ok(
-  'the example opens on Pay: net pay first, then the lines with a jump bar',
+  'Pay leads with net pay, checks and breakdown. Line totals start closed',
   await ev(() => {
     const v = document.querySelector('.v-pay');
     return (
@@ -165,7 +198,9 @@ ok(
       v.firstElementChild.classList.contains('ov') &&
       v.querySelector('.ov').firstElementChild.classList.contains('stub') &&
       !!v.querySelector('#c-earnings') &&
-      document.querySelectorAll('.v-pay .subnav button').length >= 3
+      v.querySelector('.ov .stub-top + #c-checks') &&
+      v.querySelector('.ov .stub + .where') &&
+      v.querySelectorAll('.pay-lines .fold:not([open]) > summary').length >= 3
     );
   }),
 );
@@ -254,10 +289,10 @@ ok(
 await ev(() => window.PDUI.go('pay'));
 await wait(250);
 ok(
-  'Pay ends with the checks, linked to the full list',
+  'The checks link is on the first phone screen',
   await ev(() => {
-    const c = document.querySelector('.v-pay > :last-child');
-    return !!c && c.id === 'c-checks' && !!c.querySelector('[data-go="checks"]');
+    const action = document.querySelector('.stub #c-checks [data-go=checks]');
+    return !!action && action.getBoundingClientRect().bottom < document.querySelector('#tabs').getBoundingClientRect().top;
   }),
 );
 await ev(() => window.PDUI.go('overview'));
@@ -292,14 +327,18 @@ await wait(550);
 await ev(() => window.PDUI.go('guide'));
 await wait(300);
 ok(
-  'Guide starts with the agreement section',
-  await ev(() => document.querySelector('.v-guide .subnav button').dataset.scroll === 'g-agreement'),
+  'Agreement and glossary are one tap from Guide',
+  await ev(
+    () =>
+      !!document.querySelector('.v-guide #g-agreement:not([open]) > summary') &&
+      !!document.querySelector('#g-glossary:not([open]) > summary'),
+  ),
 );
-await page.click('.v-guide .subnav [data-scroll="g-glossary"]');
+await page.click('#g-glossary > summary');
 await wait(1200);
 ok(
-  'Guide jump bar scrolls to the glossary',
-  await ev(() => Math.abs(document.getElementById('g-glossary').getBoundingClientRect().top) < 140),
+  'Guide opens a searchable glossary',
+  await ev(() => document.getElementById('g-glossary').open && document.getElementById('gl-q').getClientRects().length > 0),
 );
 await page.type('#gl-q', 'rrq');
 ok(
@@ -309,11 +348,7 @@ ok(
     return v > 0 && v < 6;
   }),
 );
-await page.evaluate(() => {
-  const q = document.querySelector('#gl-q');
-  q.value = 'zzqq';
-  q.dispatchEvent(new Event('input'));
-});
+await page.type('#gl-q', 'zzqq');
 ok('glossary empty message', await ev(() => !document.getElementById('gl-none').hidden));
 const about = await ev(() => document.querySelector('#g-about').textContent);
 ok(
@@ -457,7 +492,7 @@ ok(
 );
 await ev(() => window.PDUI.go('year'));
 await new Promise((r) => setTimeout(r, 200));
-ok('history chart with 2 columns', await ev(() => document.querySelectorAll('#y-hist .col').length === 2));
+ok('history with 2 dated rows', await ev(() => document.querySelectorAll('#y-hist .col').length === 2));
 await ev(() => window.PDUI.go('ask'));
 await wait(250);
 ok(
@@ -490,7 +525,7 @@ if (!(await ev(() => window.PDUI.state.slips.length))) {
 await ev(() => window.PDUI.go('overview'));
 await new Promise((r) => setTimeout(r, 200));
 await page.hover('.legend.hov li[data-cat="incomeTax"]');
-ok('legend hover highlights waffle', await ev(() => document.querySelector('.waffle').dataset.focus === 'incomeTax'));
+ok('legend hover highlights the matching part of the bar', await ev(() => document.querySelector('.waffle').dataset.focus === 'incomeTax'));
 ok(
   'rail visible on desktop, menu hidden',
   await ev(
@@ -529,11 +564,33 @@ ok(
     return !!first && first.querySelector('li').classList.contains('warn');
   }),
 );
+ok(
+  'Every check appears once, with matches folded and a return path to Pay',
+  await ev(() => {
+    const { state } = PDUI,
+      stats = state.slips[state.cur].A.checkStats;
+    return (
+      document.querySelectorAll('.check-verdict .checks li').length === stats.review &&
+      document.querySelectorAll('.check-matches .checks li').length === stats.ok &&
+      !document.querySelector('.check-matches .fold[open]') &&
+      !!document.querySelector('.check-back[data-go=pay]')
+    );
+  }),
+);
 // print layout
 await ev(() => {
   window.PDUI.state.printing = true;
   window.PDUI.render();
 });
+ok(
+  'Print includes all pay and check details',
+  await ev(
+    () =>
+      !!document.querySelector('#c-earnings[open]') &&
+      !document.querySelector('.pv .fold:not([open])') &&
+      document.querySelectorAll('.checks li').length === PDUI.state.slips[PDUI.state.cur].A.checkStats.total,
+  ),
+);
 await page.emulateMediaType('print');
 await page.pdf({ path: '/tmp/pd-test-print.pdf', format: 'Letter', printBackground: true });
 await page.emulateMediaType('screen');
@@ -545,9 +602,7 @@ ok('print rendered to PDF', fs.statSync('/tmp/pd-test-print.pdf').size > 50000);
 // one payslip open, asked to compare: open a second one and the answer follows
 await page.reload();
 await wait(500);
-await ev(() => {
-  location.hash = 'demo';
-});
+await page.click('.welcome a[href="#demo"]');
 await wait(400);
 await ev(() => window.PDUI.go('ask'));
 await wait(250);

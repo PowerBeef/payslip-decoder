@@ -205,7 +205,7 @@ function html(target) {
   };
   put('/*HEAD*/', target === 'pages' ? PAGES_HEAD : OFFLINE_HEAD);
   put('/*FONTS*/', fonts);
-  put('/*CSS*/', colorFallbacks(r('src/style.css')));
+  put('/*CSS*/', colorFallbacks(['style', 'welcome', 'pay', 'year', 'checks', 'learn'].map((name) => r(`src/${name}.css`)).join('\n')));
   put(
     '/*PDFJS_BLOCKS*/',
     target === 'offline'
@@ -251,8 +251,8 @@ const manifest = (lang) => ({
   scope: './',
   display: 'standalone',
   orientation: 'any',
-  background_color: '#edf2f0',
-  theme_color: '#edf2f0',
+  background_color: '#f2f6f5',
+  theme_color: '#f2f6f5',
   categories: ['finance', 'productivity', 'utilities'],
   icons: [
     { src: 'icons/icon-192.png', sizes: '192x192', type: 'image/png', purpose: 'any' },

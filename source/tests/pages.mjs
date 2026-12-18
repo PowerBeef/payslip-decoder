@@ -212,6 +212,12 @@ for (const [name, d, expect, lang] of devices) {
     } catch (e) {}
   }, lang);
   await page.goto(BASE, { waitUntil: 'networkidle0' });
+  if (name === devices[0][0]) {
+    await new Promise((resolve) => setTimeout(resolve, 2400));
+    ok('Install never interrupts a new reader', await page.evaluate(() => document.getElementById('sheet').hidden));
+  }
+  await page.click('[data-act="menu"]');
+  await page.click('#menu [data-act="install"]');
   await page.waitForFunction(() => !document.getElementById('sheet').hidden, { timeout: 4000 }).catch(() => {});
   await new Promise((r) => setTimeout(r, 450));
   const info = await page.evaluate(() => ({

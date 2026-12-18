@@ -55,22 +55,61 @@ for (const [size, vp] of SIZES) {
     await page.setViewport(vp);
     await page.goto('file://' + ROOT + '/dist/payslip-decoder.html');
     await wait(600);
-    const screens = [['welcome', null]];
     let v = await audit(page);
     ok(`${size} ${theme}: welcome screen, 0 problems`, !v.length, v.join('; '));
     await (await page.$('#file')).uploadFile(FX.payslip, FX.week2);
     await page.waitForFunction(() => window.PDUI.state.slips.length === 2, { timeout: 30000 });
+    ok(
+      `${size} ${theme}: opening files focuses the new page heading`,
+      await page.evaluate(() => document.activeElement.matches('#main h1')),
+    );
+    if (size === 'phone') {
+      const covered = [];
+      for (let step = 0; step < 14; step++) {
+        await page.keyboard.press('Tab');
+        const hidden = await page.evaluate(() => {
+          const el = document.activeElement;
+          if (!el.closest('#main')) return null;
+          const rect = el.getBoundingClientRect();
+          const target = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
+          return el.contains(target) ? null : el.tagName + '.' + el.className;
+        });
+        if (hidden) covered.push(hidden);
+      }
+      ok(`${size} ${theme}: keyboard focus stays clear of the header and dock`, !covered.length, covered.join(', '));
+    }
+    const moving = [];
     for (const view of ['pay', 'checks', 'year', 'ask', 'guide']) {
-      await page.evaluate((x) => window.PDUI.go(x), view);
+      if (
+        await page.evaluate((x) => {
+          window.PDUI.go(x);
+          return document.querySelector('#main').getAnimations({ subtree: true }).length;
+        }, view)
+      )
+        moving.push(view);
       await wait(350);
       if (view === 'ask') {
         await page.evaluate(() => window.PDUI.ask('combien j’ai reçu'));
         await wait(200);
       }
       v = await audit(page);
-      screens.push([view]);
       ok(`${size} ${theme}: ${view}, 0 problems`, !v.length, v.join('; '));
+      if (view !== 'ask') {
+        const sections = await page.evaluate(() => {
+          const rows = [...document.querySelectorAll('.fold:not(#orig-d)')];
+          rows.forEach((row) => {
+            row.open = true;
+          });
+          return rows.length;
+        });
+        v = await audit(page);
+        const fits = await page.evaluate(
+          () => document.documentElement.scrollWidth <= innerWidth + 1 && !document.querySelector('#orig-d[open]'),
+        );
+        ok(`${size} ${theme}: expanded ${view} fits, original stays closed, 0 problems`, sections > 0 && fits && !v.length, v.join('; '));
+      }
     }
+    ok(`${size} ${theme}: reduced motion prevents page animations`, !moving.length, moving.join(', '));
     await page.close();
   }
 }
@@ -116,12 +155,24 @@ for (const [size, vp] of SIZES) {
    The example's screens must stay readable: no contrast problem, and the phone tab bar keeps a solid background. */
 {
   const html = fs.readFileSync(path.join(ROOT, 'dist/payslip-decoder.html'), 'utf8');
+  const mixes = [...html.matchAll(/([a-z-]+)\s*:\s*[^;{}]*color-mix\([^;{}]*;?/g)];
   const old = html.replace(/[a-z-]+\s*:\s*[^;{}]*color-mix\([^;{}]*;?/g, '');
   const file = path.join(FX.dir, 'old-browser.html');
   fs.writeFileSync(file, old);
   ok(
     'older browsers: every color-mix() declaration has a plain fallback before it',
-    (old.match(/color-mix\(/g) || []).length === 0 && (html.match(/color-mix\(/g) || []).length > 20,
+    (old.match(/color-mix\(/g) || []).length === 0 &&
+      mixes.length > 0 &&
+      mixes.every((m) => {
+        const previous = html.slice(0, m.index).trimEnd().split(';').at(-2) || '';
+        return (
+          previous
+            .split('{')
+            .at(-1)
+            .trimStart()
+            .startsWith(m[1] + ':') && !previous.includes('color-mix(')
+        );
+      }),
   );
   for (const theme of ['light', 'dark']) {
     const page = await browser.newPage();

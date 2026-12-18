@@ -2,6 +2,10 @@
 
 Open your Workday payslip PDF and get every line explained in plain English or French, with independent checks of the math, the federal and Québec deductions, and the yearly maximums.
 
+[Open Payslip Decoder](https://powerbeef.github.io/payslip-decoder/) or [try the fictional example](https://powerbeef.github.io/payslip-decoder/#demo) without a PDF. The app opens in French. Choose **EN** in the header or the menu to switch languages.
+
+**Start with Pay.** Your take-home amount and payment date come first. Look just below them for anything that needs your attention. The breakdown shows how much you kept and where deductions went. Open a section to see the individual lines. **Year** brings together totals, tax forms and payment history. Search **Guide** for a term, or type a question in **Ask**.
+
 **Who it's for.** People in Québec who are paid through Workday and want to understand their payslip: what each line means, where the money went, and whether the numbers add up. Each payslip is checked with the government figures of its own year.
 
 **Read the checks.** The summary distinguishes verified calculations, matching tax estimates, differences and unavailable checks. If an amount could not be read, compare it with your PDF. A difference can reflect a correction or exemption. A skipped check gives no assurance about that deduction.
@@ -16,7 +20,7 @@ Open your Workday payslip PDF and get every line explained in plain English or F
 
 **Private by design.** The PDF is read by your browser on your own device. Nothing is uploaded, stored on a server or sent anywhere, and the page's security policy stops it from contacting any other site.
 
-**Install it like an app.** On iPhone or iPad: Share, then Add to Home Screen. On Android: the browser menu, then Install app or Add to home screen. It then opens full screen and works offline.
+**Install it like an app.** Open the install guide in the header or menu. On iPhone or iPad, choose Share, then Add to Home Screen. On Android, choose Install app or Add to home screen in the browser menu. It then opens full screen and works offline.
 
 The privacy switch masks the displayed name and account suffix. Amounts remain visible. Revealing the original PDF shows the entire unmasked page.
 
@@ -28,7 +32,7 @@ The app needs a browser recent enough for the PDF reader it uses (PDF.js), which
 
 ## Something looks wrong?
 
-Open the Checks view (at the end of Pay) and tap **Copy a report**, then send it to the person who shared the app with you. The report lists which checks passed or failed and how many lines it didn't recognize in each section. It omits payslip dates, amounts, names, account numbers and line descriptions.
+Choose **See every check** under your take-home pay and tap **Copy a report**, then send it to the person who shared the app with you. The report lists which checks passed or failed and how many lines it didn't recognize in each section. It omits payslip dates, amounts, names, account numbers and line descriptions.
 
 ## About
 

@@ -1,0 +1,311 @@
+/* Year-to-date totals from the selected slip stay separate from the open-file history. */
+.year-overview {
+  padding: clamp(1rem, 3vw, 1.5rem);
+  background: var(--sheet);
+  border: 1px solid var(--rule);
+  border-radius: 16px;
+  margin-bottom: 1rem;
+  break-inside: avoid;
+}
+.year-title {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 0.25rem 1rem;
+}
+.year-title h2 {
+  font-size: 1.375rem;
+  line-height: 1.25;
+  letter-spacing: -0.02em;
+}
+.year-title span,
+.year-overview dt,
+.year-overview small,
+#y-hist thead {
+  font-size: 0.9rem;
+  color: var(--ink-2);
+}
+.year-overview dl {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  margin: 1.25rem 0 0;
+  gap: 0.85rem;
+}
+.year-overview dt {
+  font-weight: 500;
+}
+.year-overview dd {
+  margin: 0.125rem 0 0;
+  font-size: clamp(1.5rem, 3.2vw, 2.125rem);
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  line-height: 1.15;
+  overflow-wrap: anywhere;
+}
+.year-overview small {
+  display: block;
+  letter-spacing: normal;
+  font-weight: 400;
+  margin-top: 0.25rem;
+}
+.year-overview .sw,
+#y-hist .sw {
+  width: 0.625rem;
+  height: 0.625rem;
+  margin-right: 0.375rem;
+}
+.year-overview .gr,
+.year-ratio,
+#y-hist .gr,
+.year-track i:last-child {
+  background: var(--h3);
+  border: none;
+}
+.year-ratio {
+  height: 0.75rem;
+  margin-top: 1.25rem;
+  border-radius: 4px;
+  overflow: hidden;
+}
+.year-ratio span,
+.year-track i:first-child {
+  background: var(--s-net);
+}
+.year-ratio span {
+  display: block;
+  height: 100%;
+}
+.year-import {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 1.25rem;
+  margin: 0 0 1rem;
+}
+.year-import .form-tools {
+  margin: 0;
+}
+#y-slips .year-import .form-note {
+  flex: 1 1 20rem;
+  border: none;
+  padding: 0;
+  margin: 0;
+}
+#y-hist .cols {
+  display: table;
+  height: auto;
+  width: 100%;
+  margin-top: 0.75rem;
+  border-collapse: collapse;
+  table-layout: fixed;
+  overflow: visible;
+}
+#y-hist .col {
+  display: table-row;
+  max-width: none;
+  border-top: 1px solid var(--rule);
+  break-inside: avoid;
+}
+#y-hist th,
+#y-hist td {
+  text-align: right;
+  font-weight: 500;
+  padding: 0.625rem 0;
+  overflow-wrap: anywhere;
+}
+#y-hist th:first-child {
+  width: 56%;
+  text-align: left;
+}
+#y-hist td:nth-child(2),
+#y-hist .col[aria-current] .cdt {
+  font-weight: 700;
+}
+#y-hist .cdt {
+  display: inline-block;
+  font-size: inherit;
+  white-space: normal;
+  color: var(--ink);
+  width: 10rem;
+  max-width: 100%;
+}
+.year-track {
+  display: inline-block;
+  width: calc(100% - 10.5rem);
+  vertical-align: middle;
+}
+.year-track i {
+  display: block;
+  height: 0.375rem;
+  border-radius: 2px;
+}
+.year-track i + i {
+  margin-top: 2px;
+}
+#y-off .tiles.sm > div {
+  background: transparent;
+  padding: 0.375rem 0;
+}
+#y-off .tiles b,
+#y-slips .slip-h b {
+  font-family: var(--f-body);
+  font-size: 1.25rem;
+}
+#y-off .sub,
+#y-slips .slip-h {
+  font-family: var(--f-body);
+  font-size: 1.125rem;
+}
+#y-off .sub:first-child {
+  margin-top: 0;
+}
+#y-off .tiles span,
+.year-plan small,
+.year-plan dt,
+#y-hist .cols,
+#y-slips .bl,
+#y-slips .slip-h span,
+#y-slips .bn,
+#y-type small {
+  font-size: 0.875rem;
+}
+.year-plan {
+  display: grid;
+  align-items: center;
+  gap: 0.375rem 1.5rem;
+  padding: 0.75rem 0;
+  border-top: 1px solid var(--rule);
+  overflow-wrap: anywhere;
+}
+.year-plan small,
+.year-plan dt {
+  display: block;
+  color: var(--ink-2);
+}
+.year-plan dl {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.5rem;
+  margin: 0;
+}
+.year-plan dd {
+  margin: 0;
+}
+.year-plan dl > div:last-child {
+  text-align: right;
+  font-weight: 600;
+}
+.year-plan dd.neg {
+  color: var(--warn);
+}
+@media (min-width: 34rem) {
+  .year-plan {
+    grid-template-columns: 4fr 5fr;
+  }
+  .year-plan dl {
+    text-align: right;
+  }
+}
+#y-slips .slip {
+  min-width: 0;
+  border: 0;
+  border-radius: 0;
+}
+#y-slips .slip-h {
+  padding: 0.625rem 0;
+  background: transparent;
+}
+#y-slips .boxes {
+  display: block;
+}
+#y-slips .bx {
+  grid-template-columns: 2.25rem minmax(0, 1fr) auto;
+  align-items: center;
+  padding: 0.625rem 0;
+  min-height: 0;
+  border-right: none;
+}
+#y-slips .bn {
+  font-family: var(--f-body);
+  font-weight: 600;
+  text-align: center;
+  background: var(--sheet-2);
+  color: var(--ink);
+}
+#y-slips .bv {
+  grid-column: auto;
+  margin: 0;
+  align-self: center;
+}
+@media (max-width: 42rem) {
+  .year-overview dl {
+    display: flex;
+    flex-wrap: wrap;
+  }
+  .year-overview dl > div {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+  .year-overview dd {
+    font-size: clamp(1.125rem, 5vw, 1.5rem);
+  }
+  .year-overview dl > div:last-child {
+    flex-basis: 100%;
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 0.5rem;
+    border-top: 1px solid var(--rule);
+    padding-top: 0.75rem;
+  }
+  .year-overview dl > div:last-child dd {
+    font-size: 1.0625rem;
+  }
+  .year-ratio {
+    margin-top: 0.75rem;
+  }
+  #y-hist th:first-child {
+    width: 40%;
+  }
+  .year-track {
+    display: block;
+    width: 92%;
+    margin-top: 0.375rem;
+  }
+  .year-track i {
+    height: 0.375rem;
+  }
+  #y-type .hb-l {
+    overflow-wrap: anywhere;
+  }
+}
+@media (max-width: 24rem) {
+  #y-type .hb-v small {
+    display: block;
+  }
+  #y-hist th:first-child {
+    width: 34%;
+  }
+}
+#y-hist .history-open {
+  text-align: left;
+  background: transparent;
+  border: none;
+  padding: 4px 0;
+  min-height: 44px;
+  color: var(--link);
+  cursor: pointer;
+}
+#y-hist .history-open:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.history-open svg {
+  width: 15px;
+  height: 15px;
+  vertical-align: middle;
+}
+#y-hist tbody th {
+  padding-block: 3px;
+}

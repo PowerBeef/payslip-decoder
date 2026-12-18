@@ -1,4 +1,4 @@
-/* Home-screen install: device detection, first-launch guide, one-tap install where the browser allows it. */
+/* Home-screen install: device detection, on-demand guide, one-tap install where the browser allows it. */
 (function () {
   'use strict';
   const PD = window.PD;
@@ -304,11 +304,13 @@
     const box = document.getElementById('sheet');
     if (box && !box.hidden) box.innerHTML = html();
   }
-  let lastFocus = null;
+  let lastFocus = null,
+    sheetVersion = 0;
   function open() {
     if (!env) env = detect();
     const box = document.getElementById('sheet');
     if (!box) return;
+    const version = ++sheetVersion;
     lastFocus = document.activeElement;
     picking = false;
     chosen = null;
@@ -317,6 +319,7 @@
     document.documentElement.classList.add('sheet-open');
     requestAnimationFrame(() =>
       requestAnimationFrame(() => {
+        if (version !== sheetVersion) return;
         box.classList.add('on');
         const s = box.querySelector('.sheet');
         if (s) s.focus({ preventScroll: true });
@@ -326,11 +329,11 @@
   function close() {
     const box = document.getElementById('sheet');
     if (!box || box.hidden) return;
-    store.set('pd-install-seen', '1');
+    const version = ++sheetVersion;
     box.classList.remove('on');
     document.documentElement.classList.remove('sheet-open');
     setTimeout(() => {
-      if (!box.classList.contains('on')) {
+      if (version === sheetVersion) {
         box.hidden = true;
         box.innerHTML = '';
       }
@@ -417,10 +420,6 @@
         }
         return;
       }
-      if (env.form !== 'computer' && !store.get('pd-install-seen'))
-        setTimeout(() => {
-          if (document.getElementById('psheet').hidden) open();
-        }, 2200);
     },
   };
 })();

@@ -89,6 +89,15 @@ const has = (text) => secrets.list.filter((s) => text.includes(s) || text.includ
 // "Copy a report" (Checks): what someone sends when something looks wrong holds no amount, name or account
 await page.evaluate(() => window.PDUI.go('checks'));
 await wait(300);
+// Scroll past the fixed phone navigation, then verify the actual button receives the tap.
+await page.$eval('[data-act="report"]', (el) => el.scrollIntoView({ block: 'center' }));
+ok(
+  'Report action is reachable above the tab bar',
+  await page.$eval('[data-act="report"]', (el) => {
+    const r = el.getBoundingClientRect();
+    return el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+  }),
+);
 await page.click('[data-act="report"]');
 await wait(400);
 const rep = await page.evaluate(() => {

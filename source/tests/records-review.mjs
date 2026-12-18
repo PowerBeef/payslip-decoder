@@ -80,6 +80,12 @@ try {
         new Set([...document.querySelectorAll('#y-hist .cdt')].map((t) => t.textContent)).size === 2,
     ),
   );
+  const historyId = await page.$eval('#y-hist .col:last-child button', (el) => Number(el.dataset.record));
+  await page.click('#y-hist .col:last-child button');
+  ok(
+    'Selecting a history date opens that exact payment',
+    await ev((id) => PDUI.state.view === 'pay' && PDUI.state.slips[PDUI.state.cur].id === id, historyId),
+  );
   await reset();
   const split = make();
   split.payments = [
@@ -128,7 +134,8 @@ try {
       () =>
         /unavailable/i.test(document.querySelector('.net').textContent) &&
         document.querySelector('.eq .n b').textContent === '—' &&
-        !document.querySelector('#p-where'),
+        !document.querySelector('#p-where .where-b') &&
+        document.querySelector('.eq > div:nth-of-type(2) b').textContent === '—',
     ),
   );
   await reset();

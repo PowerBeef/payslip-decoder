@@ -1,0 +1,124 @@
+/* Checks keeps anything requiring a decision in the open. */
+.check-back,
+.check-actions .link,
+#k-report .btn {
+  min-height: 44px;
+  white-space: normal;
+}
+.check-back svg {
+  width: 1.125rem;
+  height: 1.125rem;
+  transform: rotate(180deg);
+}
+.check-back + .check-verdict {
+  margin-top: 0.25rem;
+}
+.check-verdict h2 {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.625rem;
+}
+.check-verdict.warn h2 .ic {
+  color: var(--warn);
+  background: var(--warn-bg);
+}
+.check-verdict.info h2 .ic,
+.checks .okish .ic {
+  color: var(--info);
+  background: var(--info-bg);
+}
+.check-counts {
+  margin-top: 0.625rem;
+  color: var(--ink);
+  text-wrap: pretty;
+}
+.check-verdict .asof {
+  font-size: 0.875rem;
+  color: var(--ink-2);
+  max-width: 72ch;
+}
+.check-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 1.5rem;
+  margin-top: 0.5rem;
+}
+.check-verdict .checks {
+  border-top: 1px solid var(--rule);
+  margin-top: 0.625rem;
+}
+.checks li.warn {
+  margin: 0;
+  padding-inline: 0;
+  background: none;
+  border-radius: 0;
+}
+.checks li:last-child {
+  padding-bottom: 0;
+}
+.checks li > div {
+  min-width: 0;
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+.checks .ttl {
+  justify-content: space-between;
+  line-height: 1.35;
+}
+.checks .ttl b {
+  max-width: 65ch;
+}
+.checks .st {
+  font-size: 0.875rem;
+  color: var(--ink-2);
+}
+.checks li.warn .st {
+  color: var(--warn);
+}
+.checks p {
+  margin-top: 0.375rem;
+  max-width: 72ch;
+  font-size: 0.9375rem;
+}
+.check-matches h2 {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 0.25rem 0.75rem;
+  margin: 1.5rem 0 0.75rem;
+  font-size: 1.25rem;
+  line-height: 1.25;
+  break-after: avoid;
+}
+.check-matches h2 span {
+  font-size: 1rem;
+  color: var(--ink-2);
+}
+#k-report {
+  padding: 1.25rem 0 0;
+  margin-top: 1.5rem;
+  border: none;
+  border-top: 1px solid var(--rule-2);
+  border-radius: 0;
+  box-shadow: none;
+  background: none;
+}
+#k-report h2 {
+  font-size: 1.125rem;
+}
+#k-report .lead {
+  font-size: 0.9375rem;
+}
+@media screen and (min-width: 800px) {
+  #k-report {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    column-gap: 2rem;
+    align-items: start;
+  }
+  #k-report .btn {
+    grid-column: 2;
+    grid-row: 1 / span 2;
+    margin: 0;
+  }
+}
